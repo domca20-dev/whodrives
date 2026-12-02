@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="cs">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WhoDrives Plus – finální verze</title>
+<!-- Dev only: serve with dev/mock-server.mjs next to the app (index.html with dev/fake-mapy.js after maps.js). -->
+<style>
+  body { margin: 0; background: #0b0b0b; color: #eee; font: 600 14px/1.35 system-ui, sans-serif; padding: 18px 8px 40px; }
+  header { text-align: center; margin-bottom: 18px; }
+  header h1 { margin: 0; font-size: 21px; color: #fff; letter-spacing: -.01em; }
+  header h1 span { color: #FF8A1F; }
+  header p { margin: 5px 0 0; color: #9a9a9a; font-weight: 500; }
+  #st { color: #FF8A1F; font-weight: 700; min-height: 18px; }
+  .grid { display: flex; flex-wrap: wrap; gap: 26px 14px; justify-content: center; }
+  .ph { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .ph b { color: #FF8A1F; font-size: 15px; }
+  .ph small { color: #8d8d8d; font-weight: 500; max-width: 320px; text-align: center; }
+  .ph button { background: none; border: 1px solid #333; color: #ccc; border-radius: 999px; padding: 4px 12px; font: 700 12px system-ui; cursor: pointer; }
+  iframe { width: min(350px, calc(50vw - 26px)); aspect-ratio: 350 / 720; height: auto; border: 0; border-radius: 30px; background: #000; box-shadow: 0 0 0 7px #222, 0 10px 40px rgba(0,0,0,.6); }
+</style>
+<header>
+  <h1>WhoDrives <span>Plus</span> – finální verze</h1>
+  <p>Ukázková data · běží jen v tomhle počítači · mapy a platby jsou simulované</p>
+  <p id="st">Připravuji…</p>
+</header>
+<div class="grid" id="grid"></div>
+<script>
+const SCREENS = [
+  ['home', 'Přehled', 'Kdo dnes řídí – férově podle ujetých kilometrů'],
+  ['trip', 'Vyrazit', 'Nejrychlejší pořadí vyzvednutí a čas pro každého'],
+  ['wheel', 'Kolo štěstí', 'Při shodě v kilometrech rozhodne kolo – všem stejně', 'Roztočit znovu'],
+  ['settle', 'Vyrovnání', 'Kdo nemá auto, dorovná to QR platbou'],
+  ['plus', 'WhoDrives Plus', 'Předplatné pro celou partu, platí jeden'],
+  ['report', 'Vyúčtování sezóny', 'Funkce Plus: přehled a export do tabulky'],
+];
+const grid = document.getElementById('grid'), st = document.getElementById('st');
+const phones = SCREENS.map(([key, title, sub, again]) => {
+  const d = document.createElement('div');
+  d.className = 'ph';
+  d.innerHTML = `<b>${title}</b><iframe title="${title}"></iframe><small>${sub}</small>${again ? `<button type="button">${again}</button>` : ''}`;
+  grid.append(d);
+  const p = { key, f: d.querySelector('iframe') };
+  d.querySelector('button')?.addEventListener('click', () => p.f.contentWindow.__show[key]());
+  return p;
+});
+const load = (f, url) => new Promise(r => { f.onload = () => r(); f.src = url; });
+const inject = f => new Promise((ok, bad) => {
+  const s = f.contentDocument.createElement('script');
+  s.src = 'showcase-driver.js?t=' + Date.now(); s.onload = ok; s.onerror = bad;
+  f.contentDocument.body.append(s);
+});
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+(async () => {
+  try {
+    const first = phones[0].f;
+    await load(first, 'index.html?t=' + Date.now());
+    await inject(first);
+    st.textContent = 'Zakládám ukázkovou skupinu a zapínám Plus přes simulovaný Stripe…';
+    const plus = await first.contentWindow.__show.setup();
+    first.contentWindow.__show.home();
+    st.textContent = 'Otevírám obrazovky…';
+    await Promise.all(phones.slice(1).map(async p => { await load(p.f, 'index.html?t=' + Date.now()); await inject(p.f); }));
+    await sleep(900);
+    for (const p of phones.slice(1)) if (p.key !== 'wheel') p.f.contentWindow.__show[p.key]();
+    await sleep(600);
+    phones.find(p => p.key === 'wheel').f.contentWindow.__show.wheel();
+    st.textContent = plus ? 'Hotovo – na všech telefonech se dá klikat.' : 'Pozor: Plus se nezapnulo.';
+  } catch (e) { st.textContent = 'Chyba: ' + e.message; console.error(e); }
+})();
+</script>
+</html>

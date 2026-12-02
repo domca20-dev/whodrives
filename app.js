@@ -224,7 +224,7 @@ const kcFmt = x => `${Math.round(x).toLocaleString('cs-CZ')} Kč`;
 function kmFmt(v, sign = true) {
   const r = Math.round(Math.abs(v));
   const prefix = sign && r > 0 ? (v > 0 ? '+' : '−') : '';
-  return `${prefix}${r} km`;
+  return `${prefix}${r}\u00a0km`; // no line break between the number and "km"
 }
 
 function balances() {

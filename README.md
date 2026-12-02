@@ -74,6 +74,10 @@ Jedno předplatné pro celou skupinu: zaplatí jeden, výhody mají všichni. Pl
 - Spouští skutečný kód serverových funkcí, Stripe nahrazuje testovacími stránkami.
 - macOS nedovolí serverům číst plochu, proto appku i funkce zkopíruj jinam.
 
+**Ukázka finální verze**: do stejné složky zkopíruj `dev/fake-mapy.js` (offline náhrada map), `dev/showcase.html` a `dev/showcase-driver.js`.
+- V `index.html` té složky přidej `<script src="fake-mapy.js"></script>` hned za `maps.js`.
+- Otevři `http://localhost:5181/showcase.html`: šest hlavních obrazovek vedle sebe na ukázkových datech, Plus zapnuté přes simulovaný Stripe.
+
 **Před ostrým spuštěním** (obecný přehled, ověř s účetní):
 - živnostenský list,
 - obchodní podmínky a zásady ochrany osobních údajů,
