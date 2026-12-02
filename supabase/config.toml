@@ -1,0 +1,11 @@
+# Jen nastavení serverových funkcí pro `supabase functions deploy`.
+# Appka používá publishable klíč (není to JWT) a skupinu prokazuje vlastním tokenem,
+# Stripe se prokazuje podpisem – proto se Supabase JWT nekontroluje.
+[functions.billing-checkout]
+verify_jwt = false
+
+[functions.billing-portal]
+verify_jwt = false
+
+[functions.billing-webhook]
+verify_jwt = false

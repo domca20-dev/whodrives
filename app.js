@@ -453,6 +453,7 @@ async function runSync() {
   sync.running = true;
   setSyncState('busy');
   let changed = false;
+  const wasPlus = isPlus(g), knewPlan = 'planUntil' in g;
   try {
     const keys = await groupKeys(g);
     if (!g.created) {
@@ -471,6 +472,10 @@ async function runSync() {
     // pull everything newer than what we have
     for (let page = 0; page < 50; page++) {
       const res = await rpc('wd_pull', { p_secret: keys.auth, p_since: g.rev || 0 });
+      if ('plan_until' in res) { // WhoDrives Plus: until when the group has it (null = never had it)
+        const pu = res.plan_until ? Date.parse(res.plan_until) || 0 : 0;
+        if (pu !== (g.planUntil || 0) || !knewPlan) { g.planUntil = pu; changed = true; }
+      }
       for (const row of res.docs || []) {
         if (!validKey(row.k)) continue;
         const local = g.docs[row.k];
@@ -488,6 +493,8 @@ async function runSync() {
     if (g.joining) { delete g.joining; changed = true; }
     persist();
     setSyncState('ok');
+    // someone else just switched Plus on/off for the group
+    if (PLUS_ON && knewPlan && !plusWaiting && wasPlus !== isPlus(g)) toast(isPlus(g) ? '✦ Skupina má teď WhoDrives Plus!' : 'Předplatné Plus skončilo.');
   } catch (e) {
     if (e.status === 404 || e.code === 'P0002') {
       if (g.joining) { leaveGroup(g.id); toast('Odkaz na skupinu je neplatný nebo skupina neexistuje.'); changed = true; }
@@ -595,7 +602,7 @@ function renderHeader() {
   const s = settings(), nm = members().length;
   $('#grpTitle').textContent = s.title;
   const extra = g.demo ? 'ukázka' : (g.secret && sync.state === 'err' ? 'offline' : s.kind);
-  $('#grpSub').textContent = `${nm} ${plural(nm, 'člen', 'členové', 'členů')}${extra ? ' • ' + extra : ''}`;
+  $('#grpSub').innerHTML = `${PLUS_ON && isPlus(g) ? '<span class="plus-pill">PLUS</span> ' : ''}${esc(`${nm} ${plural(nm, 'člen', 'členové', 'členů')}${extra ? ' • ' + extra : ''}`)}`;
   const pc = plan().length;
   cnt.hidden = !pc; cnt.textContent = pc;
 }
@@ -752,7 +759,8 @@ function renderRides() {
 
 function renderSettle() {
   const p = plan();
-  if (!p.length) return `<div class="empty"><span class="big">🎉</span><b>Všechno je vyrovnané</b>Nikdo nikomu nedluží ani kilometr.</div>`;
+  const report = PLUS_ON && rides().length ? `<div class="sec"><span>Přehled</span></div><div class="list">${reportCardHtml()}</div>` : '';
+  if (!p.length) return `<div class="empty"><span class="big">🎉</span><b>Všechno je vyrovnané</b>Nikdo nikomu nedluží ani kilometr.</div>${report}`;
   const com = committed();
   return `
   <div class="sec"><span>Jak srovnat kilometry</span><small>Řidiči odřídí, ostatní QR</small></div>
@@ -777,7 +785,8 @@ function renderSettle() {
           <button class="qr-opt" data-act="qr" data-i="${idx}" type="button"><b>📱 QR platba ${kc(s.v)}</b>palivo + amortizace za ${kmFmt(s.v, false)}</button>
         </div>`}
     </div>`;
-  }).join('')}`;
+  }).join('')}
+  ${report}`;
 }
 
 function renderGroup() {
@@ -797,6 +806,7 @@ function renderGroup() {
 
   return `
   ${share}
+  ${plusCardHtml()}
 
   <div class="sec"><span>Skupina</span></div>
   <div class="list">
@@ -989,6 +999,208 @@ function closeWheel(silent) {
   if (!$('#app').classList.contains('open')) BG.forEach(s => $(s).removeAttribute('inert'));
   if (!silent) render();
 }
+
+/* =====================================================================
+   WhoDrives Plus – one subscription for the whole group
+   The server only learns until when a group has Plus (wd_pull → plan_until).
+   Payment runs on Stripe's own pages; the app never sees card details and
+   nothing from the group's (encrypted) content goes to Stripe.
+   ===================================================================== */
+const PLUS = CONF.plus || null;
+const PLUS_ON = SYNC_ON && !!PLUS;
+const MANAGE_KEY = 'whodrives.manage'; // per phone: proves "I paid", so only the payer opens the payer's portal
+const isPlus = (g = grp()) => !!g && (g.planUntil || 0) > Date.now();
+const canManage = (g = grp()) => !!readMap(MANAGE_KEY)[g.id];
+const trialOk = (g = grp()) => PLUS.trialDays > 0 && !g.planUntil;
+const dmy = t => new Date(t).toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric', year: 'numeric' }).replace(/ /g, '\u00a0');
+const PLUS_FEATURES = [
+  { icon: '📊', title: 'Vyúčtování sezóny', text: 'Kdo kolik odřídil a kolik to dělá v korunách. Za měsíc, sezónu i rok, s exportem do tabulky.', ready: true },
+  { icon: '🔔', title: 'Upozornění na mobil', text: '„Dnes řídí Bára“, „Vyzvednu tě v 7:32“, připomenutí vyrovnání.' },
+  { icon: '🔁', title: 'Pravidelné jízdy', text: 'Trénink každý čtvrtek v 18:00 se naplánuje sám.' },
+  { icon: '💛', title: 'Bez reklam, data dál šifrovaná', text: 'Předplatné platí vývoj, ne vaše data.', ready: true },
+];
+let plusPick = 'year', plusWaiting = false;
+
+function plusPrices() {
+  const y = PLUS.yearly, m = PLUS.monthly;
+  return { y, m, perMonth: Math.round(y / 12), save: Math.round((1 - y / (m * 12)) * 100) };
+}
+
+async function billing(fn, body) {
+  const headers = { 'Content-Type': 'application/json', apikey: CONF.supabaseKey };
+  if (CONF.supabaseKey.startsWith('eyJ')) headers.Authorization = `Bearer ${CONF.supabaseKey}`;
+  const res = await fetch(`${CONF.supabaseUrl.replace(/\/$/, '')}/functions/v1/${fn}`, { method: 'POST', headers, body: JSON.stringify(body), cache: 'no-store', referrerPolicy: 'no-referrer' });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.error || res.statusText); e.code = data.error; e.status = res.status; throw e; }
+  return data;
+}
+const returnUrl = () => location.origin + location.pathname;
+function plusError(e) {
+  console.warn('billing', e);
+  if (e.code === 'already_plus') { toast('Skupina už Plus má – načítám stav.'); return scheduleSync(50); }
+  if (e.code === 'not_payer') return toast('Předplatné může spravovat jen telefon, ze kterého se platilo.');
+  toast(navigator.onLine ? 'Platby teď nejdou otevřít. Zkus to prosím za chvíli.' : 'Jsi offline – připoj se a zkus to znovu.');
+}
+
+const plusChip = (txt = '✦ PLUS') => `<span class="plus-chip">${txt}</span>`;
+const plusFeatsHtml = (list = PLUS_FEATURES) => `<ul class="plus-feats">${list.map(f => `
+  <li><span class="pf-ic" aria-hidden="true">${f.icon}</span><div><b>${esc(f.title)}${f.ready ? '' : ' <span class="tag soon">brzy</span>'}</b><small>${esc(f.text)}</small></div></li>`).join('')}</ul>`;
+const plusHero = (title, text, cls = '') => `<div class="plus-hero ${cls}">
+  <div class="grab" aria-hidden="true"></div>
+  <button class="close-x" data-act="close-modal" type="button" aria-label="Zavřít">${icons.x}</button>
+  ${plusChip()}<h3 id="sheetTitle" tabindex="-1">${title}</h3><p>${text}</p></div>`;
+
+function plusSheetHtml() {
+  const g = grp(), pr = plusPrices(), shared = !!g.secret && !g.demo;
+  let cta;
+  if (isPlus(g)) {
+    cta = `<div class="plus-on"><b>✦ Plus je aktivní</b><small>do ${dmy(g.planUntil)} pro celou skupinu</small></div>
+      ${canManage(g) ? `<button class="btn outline block" data-act="plus-manage" type="button">Spravovat předplatné</button>`
+        : `<p class="fine">Předplatné spravuje ten, kdo ho zaplatil – ze svého telefonu.</p>`}
+      ${PLUS.portalLogin ? `<a class="link-btn block-link" href="${esc(PLUS.portalLogin)}" target="_blank" rel="noopener noreferrer">Platil(a) jsi z jiného telefonu? Přihlas se e-mailem</a>` : ''}`;
+  } else if (!shared) {
+    cta = `<button class="btn primary" type="button" disabled>${g.demo ? 'V ukázce Plus zapnout nejde' : 'Plus jde jen ve sdílené skupině'}</button>
+      <p class="fine">${g.demo ? 'Založ si vlastní skupinu a pozvi partu – pak můžeš Plus zapnout pro všechny.' : 'Předplatné patří skupině na serveru, proto potřebuje skupinu sdílenou odkazem.'}</p>`;
+  } else {
+    const plans = [['year', 'Ročně', pr.y, `${pr.perMonth} Kč měsíčně`, pr.save > 0 ? `−${pr.save} %` : ''], ['month', 'Měsíčně', pr.m, 'zrušíš kdykoli', '']];
+    cta = `<div class="plan-pick" role="radiogroup" aria-label="Délka předplatného">${plans.map(([k, t, price, sub, badge]) => `
+      <button class="plan${plusPick === k ? ' on' : ''}" data-act="plus-plan" data-plan="${k}" role="radio" aria-checked="${plusPick === k}" type="button">
+        ${badge ? `<span class="save">${badge}</span>` : ''}<b>${t}</b><span class="price">${price} Kč</span><small>${sub}</small></button>`).join('')}</div>
+      <button class="btn primary" data-act="plus-buy" type="button">${trialOk(g) ? `Vyzkoušet ${PLUS.trialDays} dní zdarma` : 'Pokračovat k platbě'}</button>
+      <p class="fine">🔒 Platí se na zabezpečené stránce Stripe. Appka údaje o kartě nevidí a do Stripe nejde nic z obsahu skupiny.
+        ${trialOk(g) ? `Po zkušební době ${plusPick === 'year' ? `${pr.y} Kč ročně` : `${pr.m} Kč měsíčně`}, zrušit` : 'Zrušit'} můžeš kdykoli.</p>`;
+  }
+  return `${plusHero('WhoDrives Plus', 'Pro celou partu. Platí jeden, výhody mají všichni ve skupině.')}
+    ${plusFeatsHtml()}
+    ${cta}`;
+}
+function openPlusSheet() { plusPick = 'year'; openSheetShell(plusSheetHtml(), 'plus'); }
+function openPlusWelcome() {
+  const g = grp();
+  openSheetShell(`${plusHero('Vítej v Plus 🎉', `Platí pro celou skupinu „${esc(settings().title)}“ do ${dmy(g.planUntil)}. Ostatním se Plus zapne samo.`, 'welcome')}
+    ${plusFeatsHtml(PLUS_FEATURES.filter(f => f.ready && f.icon !== '💛'))}
+    <button class="btn primary" data-act="report" type="button">📊 Otevřít vyúčtování sezóny</button>
+    <button class="btn outline block" style="margin-top:8px" data-act="close-modal" type="button">Hotovo</button>`, 'plus');
+}
+
+/** Back from Stripe Checkout: ?plus=ok / ?plus=cancel */
+function handlePlusReturn() {
+  const r = new URLSearchParams(location.search).get('plus');
+  if (!r) return;
+  history.replaceState(null, '', location.pathname);
+  if (r === 'ok') awaitPlus();
+  else setTimeout(() => toast('Platba zrušena, nic se nestrhlo.'), 400);
+}
+async function awaitPlus() {
+  const g = grp();
+  if (!g?.secret) return;
+  plusWaiting = true;
+  toast('⏳ Ověřuji platbu…');
+  try {
+    // the webhook usually lands within a second or two
+    for (let i = 0; i < 20 && store.current === g.id; i++) {
+      await runSync();
+      if (isPlus(g)) { closeSheet(); return openPlusWelcome(); }
+      await new Promise(r => setTimeout(r, 2000));
+    }
+    toast('Platba se ještě nepropsala. Stav uvidíš za chvíli ve Skupině.');
+  } finally { plusWaiting = false; }
+}
+
+function plusCardHtml() {
+  if (!PLUS_ON) return '';
+  const g = grp();
+  if (isPlus(g)) return `<div class="card plus-card">
+    <div class="pc-head">${plusChip()}<b>Aktivní do ${dmy(g.planUntil)}</b></div>
+    <p>Výhody mají všichni ve skupině.${canManage(g) ? ' Předplatné jsi zaplatil(a) ty.' : ' Předplatné spravuje ten, kdo ho zaplatil.'}</p>
+    <div class="acts">${canManage(g) ? `<button class="btn outline" data-act="plus-manage" type="button">Spravovat</button>` : ''}
+      <button class="btn outline" data-act="plus-open" type="button">Co Plus umí</button></div></div>`;
+  const pr = plusPrices();
+  return `<button class="plus-promo" data-act="plus-open" type="button">
+    <span class="pp-main">${plusChip()}<b>Víc pohodlí pro celou partu</b><small>Vyúčtování sezóny, upozornění, pravidelné jízdy</small><small class="pp-price">od ${pr.perMonth} Kč měsíčně</small></span>${icons.chev}</button>`;
+}
+
+/* ---------- Plus feature: season report ---------- */
+let rp = null;
+const REPORT_PERIODS = [['month', 'Tento měsíc'], ['90', '3 měsíce'], ['year', 'Letos'], ['all', 'Vše']];
+function reportRange(k) {
+  const now = new Date();
+  if (k === 'month') return { from: new Date(now.getFullYear(), now.getMonth(), 1).getTime(), label: now.toLocaleDateString('cs-CZ', { month: 'long', year: 'numeric' }) };
+  if (k === '90') return { from: Date.now() - 90 * 864e5, label: 'posledních 90 dní' };
+  if (k === 'year') return { from: new Date(now.getFullYear(), 0, 1).getTime(), label: `rok ${now.getFullYear()}` };
+  return { from: 0, label: 'od začátku' };
+}
+function reportData(k) {
+  const { from, label } = reportRange(k), ms = members(), per = {};
+  ms.forEach(m => (per[m.id] = { m, drove: 0, droveN: 0, rode: 0, rodeN: 0, net: 0 }));
+  const rs = rides().filter(r => r.ts >= from && r.riders.length >= 2).sort((a, b) => a.ts - b.ts);
+  let km = 0, saved = 0;
+  rs.forEach(r => {
+    const v = value(r), share = v / r.riders.length;
+    km += r.km;
+    const d = per[r.driver];
+    if (d) { d.drove += r.km; d.droveN++; d.net += v; }
+    r.riders.forEach(id => { const p = per[id]; if (!p) return; p.net -= share; if (id !== r.driver) { p.rode += r.km; p.rodeN++; } });
+    saved += Math.max(0, r.riders.filter(id => per[id]?.m.car).length - 1) * r.km;
+  });
+  const rows = Object.values(per).filter(p => p.droveN || p.rodeN).sort((a, b) => b.net - a.net);
+  return { label, rides: rs, km, co2: Math.round(saved * 0.14), rows };
+}
+function reportHtml() {
+  const d = reportData(rp.k), max = Math.max(1, ...d.rows.map(p => Math.abs(p.net)));
+  const body = d.rides.length ? `
+    <div class="rep-stats">
+      <div><b>${d.rides.length}</b><small>${plural(d.rides.length, 'jízda', 'jízdy', 'jízd')}</small></div>
+      <div><b>${Math.round(d.km).toLocaleString('cs-CZ')} km</b><small>ujeto spolu</small></div>
+      <div><b>−${d.co2} kg</b><small>CO₂ ušetřeno</small></div>
+    </div>
+    <div class="list rep-list">${d.rows.map(p => `
+      <div class="row">
+        ${av(p.m)}
+        <div class="main"><b>${esc(p.m.name)}${youTag(p.m.id)}</b>
+          <small>${p.droveN ? `🚗 ${Math.round(p.drove)} km (${p.droveN}×)` : '🚗 neřídil(a)'} • 🎒 ${Math.round(p.rode)} km</small>
+          <span class="rep-bar"><i class="${p.net >= 0 ? 'pos' : 'neg'}" style="width:${(Math.abs(p.net) / max * 100).toFixed(1)}%"></i></span></div>
+        <div class="val"><b class="${p.net > 0.5 ? 'pos' : p.net < -0.5 ? 'neg' : ''}">${kmFmt(p.net)}</b><small>≈ ${kc(p.net)}</small></div>
+      </div>`).join('')}</div>
+    <p class="fine">Bilance za vybrané období (s bonusy za noc a nepití). Kč = ${num(rates().total, 2)} Kč/km, jen pro představu – vyrovnání řeší záložka Vyrovnání.</p>
+    <button class="btn primary" data-act="report-csv" type="button">⬇️ Stáhnout tabulku (CSV)</button>
+    <button class="btn outline block" style="margin-top:8px" data-act="report-share" type="button">📣 Poslat partě shrnutí</button>`
+    : `<div class="empty" style="padding:28px 8px"><span class="big">🗓️</span><b>Za ${esc(d.label)} žádné jízdy</b>Zkus delší období.</div>`;
+  return `${sheetHead('📊 Vyúčtování sezóny')}
+    <p class="rep-period">${esc(settings().title)} • <b>${esc(d.label)}</b></p>
+    <div class="seg" role="radiogroup" aria-label="Období">${REPORT_PERIODS.map(([k, l]) => `
+      <button class="${rp.k === k ? 'on' : ''}" data-act="report-period" data-k="${k}" type="button" role="radio" aria-checked="${rp.k === k}">${l}</button>`).join('')}</div>
+    ${body}`;
+}
+function openReport() {
+  if (!isPlus()) return openPlusSheet();
+  rp = { k: 'month' };
+  openSheetShell(reportHtml(), 'report');
+}
+function reportCsv() {
+  const d = reportData(rp.k), q = v => `"${String(v).replace(/"/g, '""')}"`, n1 = v => (Math.round(v * 10) / 10).toString().replace('.', ',');
+  const lines = [[`Vyúčtování ${settings().title} – ${d.label}`], [], ['Člen', 'Odřízeno km', 'Jízd za volantem', 'Jako spolujezdec km', 'Bilance km', 'Bilance Kč']];
+  d.rows.forEach(p => lines.push([p.m.name, n1(p.drove), p.droveN, n1(p.rode), n1(p.net), Math.round(p.net * rates().total)]));
+  lines.push([], ['Datum', 'Řidič', 'Spolujezdci', 'Trasa', 'Km', 'Noc', 'Řidič nepil']);
+  d.rides.forEach(r => lines.push([ymd(new Date(r.ts)), M(r.driver).name, r.riders.filter(id => id !== r.driver).map(id => M(id).name).join(', '), r.label || '', r.km, r.night ? 'ano' : '', r.sober ? 'ano' : '']));
+  const csv = '﻿' + lines.map(l => l.map(q).join(';')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `whodrives-vyuctovani-${rp.k === 'month' ? ymd().slice(0, 7) : rp.k === 'year' ? ymd().slice(0, 4) : ymd()}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  toast('⬇️ Tabulka se stahuje');
+}
+function reportShare() {
+  const d = reportData(rp.k);
+  const text = [`📊 Vyúčtování – ${settings().title} (${d.label})`, `🚗 ${d.rides.length} ${plural(d.rides.length, 'jízda', 'jízdy', 'jízd')} · ${Math.round(d.km)} km · CO₂ −${d.co2} kg`,
+    ...d.rows.map(p => `${p.m.name}: odřídil(a) ${Math.round(p.drove)} km, bilance ${kmFmt(p.net)}`), '– WhoDrives'].join('\n');
+  shareText({ title: 'Vyúčtování sezóny', text });
+}
+const reportCardHtml = () => PLUS_ON ? `
+  <button class="row row-btn report-card" data-act="report" type="button">
+    <span class="main"><b>📊 Vyúčtování sezóny ${isPlus() ? '' : plusChip('PLUS')}</b><small>Kdo kolik odřídil za měsíc, sezónu nebo rok • export do tabulky</small></span>${icons.chev}
+  </button>` : '';
 
 /* ---------- Ride sheet (new + edit) ---------- */
 function openRideSheet(key) {
@@ -1402,6 +1614,34 @@ const actions = {
     shareText({ title: 'Kdo dnes řídí', text: `🚗 Dnes řídí ${m.name} (${settings().title}). ${how} – WhoDrives.` });
   },
   'wheel': () => { const p = pickDriver(); if (p.tied.length) openWheel(p); },
+  'plus-open': () => openPlusSheet(),
+  'plus-plan': t => {
+    plusPick = t.dataset.plan;
+    $('#sheet').innerHTML = plusSheetHtml();
+    document.querySelector(`#sheet [data-plan="${plusPick}"]`)?.focus({ preventScroll: true });
+  },
+  'plus-buy': t => withBusy(t, async () => {
+    const g = grp();
+    try {
+      const keys = await groupKeys(g);
+      const manage = readMap(MANAGE_KEY)[g.id] || newSecret();
+      const { url } = await billing('billing-checkout', { token: keys.auth, interval: plusPick, return_url: returnUrl(), manage });
+      const mm = readMap(MANAGE_KEY); mm[g.id] = manage; writeMap(MANAGE_KEY, mm);
+      location.href = url;
+    } catch (e) { plusError(e); }
+  }),
+  'plus-manage': t => withBusy(t, async () => {
+    const g = grp();
+    try {
+      const keys = await groupKeys(g);
+      const { url } = await billing('billing-portal', { token: keys.auth, manage: readMap(MANAGE_KEY)[g.id], return_url: returnUrl() });
+      location.href = url;
+    } catch (e) { plusError(e); }
+  }),
+  'report': () => openReport(),
+  'report-period': t => { rp.k = t.dataset.k; $('#sheet').innerHTML = reportHtml(); document.querySelector(`#sheet [data-k="${rp.k}"]`)?.focus({ preventScroll: true }); },
+  'report-csv': () => reportCsv(),
+  'report-share': () => reportShare(),
   'wheel-skip': () => wheelReveal(),
   'wheel-close': () => closeWheel(),
   'wheel-nudge': t => { closeWheel(); actions.nudge(t); },
@@ -1586,6 +1826,7 @@ function handleJoinLink() {
 try { localStorage.removeItem('whodrives.state.v2'); } catch (e) {}
 if (store.current && !store.groups[store.current]) store.current = Object.keys(store.groups)[0] || null;
 handleJoinLink();
+handlePlusReturn();
 render();
 scheduleSync(50);
 wheelOnOpen();

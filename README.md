@@ -14,6 +14,9 @@ Kdo dnes řídí? Férové střídání aut v partě podle ujetých kilometrů. 
 | `config.js` | adresa a veřejný klíč Supabase (prázdné = jen lokální režim) |
 | `sw.js`, `manifest.webmanifest`, ikony | instalace na plochu a offline režim |
 | `supabase/schema.sql` | databáze pro sdílení skupin |
+| `supabase/plus.sql` | předplatné WhoDrives Plus (spustit po `schema.sql`) |
+| `supabase/functions/` | serverové funkce pro platby přes Stripe (checkout, portál, webhook) |
+| `dev/mock-server.mjs` | lokální backend pro vývoj: databáze, serverové funkce i Stripe nanečisto |
 | `archive/` | předchozí verze (nenahrává se) |
 
 ## Nasazení zdarma
@@ -31,3 +34,46 @@ Kdo dnes řídí? Férové střídání aut v partě podle ujetých kilometrů. 
 - Databáze ukládá jen hash klíče. Tabulky nejsou přes API dostupné, appka smí volat jen 3 funkce s limity velikosti.
 - Data od ostatních se před zobrazením validují a escapují. Content-Security-Policy zakazuje cizí skripty.
 - Free projekt Supabase se po 7 dnech bez provozu uspí. Data zůstanou, jen je potřeba ho v dashboardu probudit.
+
+## Verze
+- **`main` / `classic`** – bezplatná verze, která běží na GitHub Pages. Stav před předplatným je i v tagu `classic-2.6.1`.
+- **`plus`** – vývoj verze s předplatným WhoDrives Plus. Na web se zatím nenasazuje.
+
+## WhoDrives Plus (větev `plus`)
+Jedno předplatné pro celou skupinu: zaplatí jeden, výhody mají všichni. Platí se na stránce Stripe Checkout, předplatné se spravuje v zákaznickém portálu Stripe.
+
+**Co se kam dostane**
+- Server ví jen to, do kdy má skupina Plus, a ID zákazníka/předplatného ve Stripe. Obsah skupiny zůstává zašifrovaný a do Stripe nejde tajný odkaz skupiny, jen interní UUID.
+- Údaje o kartě vidí jen Stripe. E-mail plátce zůstává ve Stripe.
+- Portál (e-mail, karta a faktury plátce) otevře jen telefon, ze kterého se platilo: dostal klíč, jehož otisk je uložený u předplatného.
+- Zámek funkcí v appce je „poctivý“. Na serveru se dá vynutit jen to, co běží na serveru (upozornění, pravidelné jízdy).
+
+**Zapnutí v testovacím režimu (zdarma, bez skutečných plateb)**
+1. **Supabase**: ideálně samostatný projekt pro vývoj. V SQL Editoru spusť `supabase/schema.sql` a pak `supabase/plus.sql`.
+2. **Stripe** (testovací režim):
+   - Založ produkt „WhoDrives Plus“ se dvěma opakovanými cenami (např. 49 Kč měsíčně a 349 Kč ročně) a zkopíruj jejich ID (`price_…`).
+   - V Settings → Billing → Customer portal povol zrušení a změnu tarifu a ulož.
+3. **Serverové funkce**: `supabase functions deploy billing-checkout billing-portal billing-webhook`. Nastavení `verify_jwt = false` je v `supabase/config.toml`.
+4. **Webhook**: ve Stripe v Developers → Webhooks přidej endpoint `https://<projekt>.supabase.co/functions/v1/billing-webhook`. Zvol události:
+   - `checkout.session.completed`
+   - `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`
+   - `invoice.paid`, `invoice.payment_failed`
+5. **Secrets** (Supabase → Edge Functions → Secrets, nikdy do repozitáře):
+   - `STRIPE_SECRET_KEY`
+   - `STRIPE_WEBHOOK_SECRET` (signing secret webhooku)
+   - `STRIPE_PRICE_MONTHLY`, `STRIPE_PRICE_YEARLY`
+   - `APP_ORIGINS` (např. `https://domca20-dev.github.io`)
+   - volitelně `TRIAL_DAYS`
+6. **`config.js`**: adresa a klíč projektu a `plus: { yearly, monthly, trialDays }`. Ceny jsou jen pro zobrazení, musí sedět s cenami ve Stripe.
+
+**Lokální vývoj bez účtů**: `node dev/mock-server.mjs <složka s appkou> 5181 supabase/functions`
+- V `config.js` té složky nastav `supabaseUrl: 'http://127.0.0.1:5181'`.
+- Spouští skutečný kód serverových funkcí, Stripe nahrazuje testovacími stránkami.
+- macOS nedovolí serverům číst plochu, proto appku i funkce zkopíruj jinam.
+
+**Před ostrým spuštěním** (obecný přehled, ověř s účetní):
+- živnostenský list,
+- obchodní podmínky a zásady ochrany osobních údajů,
+- souhlas se zahájením služby před uplynutím 14 dnů,
+- faktury,
+- DPH/OSS u prodeje do jiných zemí EU.

@@ -646,3 +646,82 @@ a.btn { display: block; text-align: center; text-decoration: none; }
 .wheel-acts { display: flex; gap: 8px; margin-top: 12px; }
 .wheel-acts .btn { flex: 1; white-space: nowrap; padding: 12px 10px 11px; font-size: .88rem; }
 .wheel-acts .btn.primary { width: auto; }
+
+/* =====================================================================
+   v3: WhoDrives Plus
+   ===================================================================== */
+.plus-chip { display: inline-flex; align-items: center; background: #111; color: #FF8A1F; font-size: .66rem; font-weight: 900; line-height: 1; letter-spacing: .09em; padding: 5px 8px 4px; border-radius: 999px; box-shadow: inset 0 0 0 1px rgba(255,138,31,.5); white-space: nowrap; }
+.plus-pill { display: inline-block; background: var(--accent-grad); color: #111; font-size: .6rem; font-weight: 900; letter-spacing: .07em; line-height: 1; padding: 3px 5px 2px; border-radius: 5px; vertical-align: 1px; }
+
+/* paywall / welcome sheet */
+.sheet .plus-hero {
+  position: relative; overflow: hidden; text-align: center; color: #fff;
+  margin: -10px -18px 16px; padding: 10px 24px 24px; border-radius: 24px 24px 0 0;
+  background:
+    radial-gradient(120% 85% at 50% -12%, rgba(255,107,0,.62) 0%, rgba(255,107,0,0) 62%),
+    linear-gradient(180deg, #1b1b1b 0%, #0b0b0b 100%);
+}
+.plus-hero::before, .plus-hero::after { /* the WD road stripes, very faint */
+  content: ""; position: absolute; width: 180px; height: 26px; border-radius: 13px; background: rgba(255,138,31,.09);
+  transform: rotate(-28deg); pointer-events: none;
+}
+.plus-hero::before { left: -60px; bottom: 26px; }
+.plus-hero::after { right: -70px; top: 64px; }
+.plus-hero .grab { background: rgba(255,255,255,.28); }
+.plus-hero .close-x { position: absolute; top: 12px; right: 12px; background: rgba(255,255,255,.12); color: #fff; z-index: 1; }
+.plus-hero .plus-chip { margin-top: 12px; font-size: .72rem; padding: 6px 10px 5px; }
+.plus-hero h3 { margin: 10px 0 6px; font-size: 1.8rem; font-weight: 900; letter-spacing: -.025em; color: #fff; outline: none; }
+.plus-hero p { margin: 0 auto; max-width: 300px; color: rgba(255,255,255,.76); font-size: .9rem; line-height: 1.45; }
+.plus-hero.welcome h3 { font-size: 1.6rem; }
+
+.plus-feats { list-style: none; margin: 0 0 18px; padding: 0 2px; display: grid; gap: 13px; }
+.plus-feats li { display: flex; gap: 12px; align-items: flex-start; }
+.pf-ic { flex: none; width: 40px; height: 40px; border-radius: 13px; display: grid; place-items: center; font-size: 1.2rem; background: var(--brand-soft); }
+.plus-feats b { display: block; font-size: .93rem; font-weight: 800; line-height: 1.3; }
+.plus-feats small { display: block; color: var(--muted); font-size: .8rem; line-height: 1.4; margin-top: 2px; }
+.tag.soon { background: var(--chip); color: var(--muted); font-size: .6rem; vertical-align: 2px; }
+
+.plan-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 14px; }
+.plan { position: relative; text-align: left; font: inherit; color: var(--ink); background: var(--surface); border: 2px solid var(--line); border-radius: 16px; padding: 14px 14px 12px; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.plan:active { transform: scale(.98); }
+.plan b { display: block; font-size: .74rem; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.plan .price { display: block; font-size: 1.55rem; font-weight: 900; letter-spacing: -.02em; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.plan small { display: block; color: var(--muted); font-size: .76rem; font-weight: 700; margin-top: 1px; }
+.plan.on { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(255,107,0,.14); }
+.plan.on b { color: var(--brand); }
+.plan .save { position: absolute; top: -10px; right: 10px; background: var(--accent-grad); color: #111; font-size: .7rem; font-weight: 900; padding: 4px 8px 3px; border-radius: 999px; box-shadow: 0 3px 8px var(--accent-glow); }
+.sheet .fine { color: var(--muted); font-size: .74rem; line-height: 1.5; text-align: center; margin: 10px 6px 2px; }
+.plus-on { text-align: center; background: var(--brand-soft); border-radius: 16px; padding: 14px; margin-bottom: 10px; }
+.plus-on b { display: block; font-size: 1rem; font-weight: 900; color: var(--brand); }
+.plus-on small { color: var(--muted); font-size: .8rem; font-weight: 700; }
+.block-link { display: block; text-align: center; margin-top: 8px; text-decoration: none; }
+
+/* Skupina tab */
+.plus-promo {
+  width: 100%; display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 16px 16px 16px 18px;
+  text-align: left; font: inherit; color: #fff; border: 1px solid rgba(255,138,31,.22); border-radius: 20px; position: relative; overflow: hidden;
+  background: radial-gradient(95% 150% at 100% 0%, rgba(255,107,0,.55) 0%, rgba(255,107,0,0) 60%), #111;
+  box-shadow: 0 12px 26px -12px rgba(255,107,0,.55);
+}
+.plus-promo .pp-main { flex: 1; min-width: 0; display: block; }
+.plus-promo b { display: block; font-size: 1.06rem; font-weight: 900; margin-top: 9px; letter-spacing: -.01em; }
+.plus-promo small { display: block; color: rgba(255,255,255,.72); font-size: .8rem; line-height: 1.4; margin-top: 2px; }
+.plus-promo small.pp-price { color: #FF8A1F; font-weight: 800; margin-top: 6px; }
+.plus-promo .chev { width: 20px; height: 20px; color: #FF8A1F; flex: none; }
+.plus-card { margin-top: 10px; border: 1.5px solid rgba(255,107,0,.4); }
+.plus-card .pc-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.plus-card .pc-head b { font-size: .98rem; font-weight: 900; }
+
+/* season report */
+.rep-period { margin: 2px 0 10px; color: var(--muted); font-size: .85rem; }
+.rep-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0 12px; }
+.rep-stats div { background: var(--surface-2); border: 1px solid var(--line); border-radius: 14px; padding: 10px 6px 9px; text-align: center; }
+.rep-stats b { display: block; font-size: 1.02rem; font-weight: 900; font-variant-numeric: tabular-nums; }
+.rep-stats small { color: var(--muted); font-size: .7rem; font-weight: 700; }
+.rep-list .val b.pos { color: var(--pos); }
+.rep-list .val b.neg { color: var(--neg); }
+.rep-bar { display: block; height: 4px; max-width: 150px; margin-top: 7px; border-radius: 2px; background: var(--chip); overflow: hidden; }
+.rep-bar i { display: block; height: 100%; border-radius: 2px; }
+.rep-bar i.pos { background: var(--pos); }
+.rep-bar i.neg { background: var(--neg); }
+.report-card .plus-chip { font-size: .56rem; padding: 3px 6px 2px; }
