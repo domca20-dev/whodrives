@@ -162,10 +162,20 @@ function cleanDoc(key, d) {
       return { from: d.from, to: d.to, km: n(d.km, 0, 100000, 0), kc: Math.round(n(d.kc, 0, 1e7, 0)), ts: ts(d.ts) };
     }
     case 'off': case 'c': return { on: !!d.on };
+    case 'loc': { // driver's position during a trip (key = trip id); only shared in encrypted groups
+      const p = cleanPlace({ ...d, label: 'Řidič' });
+      if (!p || !ID_RE.test(d.by)) return null;
+      const arr = {};
+      if (d.arr && typeof d.arr === 'object') {
+        for (const [k, v] of Object.entries(d.arr).slice(0, 16)) if ((ID_RE.test(k) || k === 'end') && Number.isFinite(+v)) arr[k] = ts(v);
+      }
+      const done = Array.isArray(d.done) ? [...new Set(d.done.filter(x => ID_RE.test(x)))].slice(0, 15) : [];
+      return { lat: p.lat, lon: p.lon, acc: Math.round(n(d.acc, 0, 10000, 0)), at: ts(d.at), by: d.by, done, arr, etaAt: n(d.etaAt, 0, 4102444800000, 0) };
+    }
     default: return null;
   }
 }
-const validKey = k => typeof k === 'string' && k.length <= 64 && /^(settings|(m|pr|r|p|c|t):[a-z0-9]{1,24}|off:\d{4}-\d{2}-\d{2}:[a-z0-9]{1,24})$/.test(k);
+const validKey = k => typeof k === 'string' && k.length <= 64 && /^(settings|(m|pr|r|p|c|t|loc):[a-z0-9]{1,24}|off:\d{4}-\d{2}-\d{2}:[a-z0-9]{1,24})$/.test(k);
 
 /* =====================================================================
    Storage
@@ -902,6 +912,8 @@ function render({ animate = false } = {}) {
     if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
   $('#fab').classList.toggle('hide', !ready || tab === 'group' || members().length < 2 || !members().some(m => m.car));
+  updateLocShare(); // start/stop sending the driver's position
+  if (sheetKind === 'loc') renderLocSheet();
 }
 
 /* =====================================================================

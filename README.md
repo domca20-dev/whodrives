@@ -14,7 +14,7 @@ Kdo dnes řídí? Férové střídání aut v partě podle ujetých kilometrů. 
 | `config.js` | adresa a veřejný klíč Supabase (prázdné = jen lokální režim) |
 | `sw.js`, `manifest.webmanifest`, ikony | instalace na plochu a offline režim |
 | `supabase/schema.sql` | databáze pro sdílení skupin |
-| `supabase/plus.sql` | předplatné WhoDrives Plus (spustit po `schema.sql`) |
+| `supabase/plus.sql` | předplatné WhoDrives Plus a poloha řidiče (spustit po `schema.sql`, jde spustit opakovaně) |
 | `supabase/functions/` | serverové funkce pro platby přes Stripe (checkout, portál, webhook) |
 | `dev/mock-server.mjs` | lokální backend pro vývoj: databáze, serverové funkce i Stripe nanečisto |
 | `archive/` | předchozí verze (nenahrává se) |
@@ -30,6 +30,7 @@ Kdo dnes řídí? Férové střídání aut v partě podle ujetých kilometrů. 
 - Nové skupiny jsou šifrované end-to-end (AES-GCM). Klíč i přihlašovací token se odvozují z tajemství v pozvánce, server dostane jen token a uloží jen šifru. Starší skupiny jde převést tlačítkem ve Skupině.
 - Adresy jde ukládat jen v šifrovaných (nebo čistě lokálních) skupinách. Do Mapy.com jde text adresy jen při hledání, při plánování už jen souřadnice.
 - Telefon a e-mail člena platí totéž: ukládají se jen v šifrovaných (nebo lokálních) skupinách. Vlastní údaje si telefon pamatuje v `localStorage` (`whodrives-plus.profile`), aby se v další skupině předvyplnily. Smazat je jde v „Moje údaje“.
+- Poloha řidiče (od 3.2): během jízdy ji telefon řidiče posílá jako dokument `loc:<id jízdy>`, šifrovaně jako všechno ostatní, a jen když má WhoDrives otevřené (web na pozadí GPS nedostane). Řidič to vypne jedním klepnutím a po skončení jízdy se poloha smaže. Na odhad příjezdu stačí jeden výpočet trasy Mapy.com zhruba za 90 s. Mapu (statický obrázek, 4 kredity) načítá jen ten, kdo otevře „Kde je?“. Pro 3.2 je potřeba v Supabase znovu spustit `supabase/plus.sql`, protože nová verze `wd_push` přijímá i klíče `loc:`.
 - Časy jízdy appka sama neodesílá. Odkaz `sms:` / `wa.me` jen otevře zprávu s číslem a textem a odeslání potvrdí člověk. Žádná SMS brána, žádné poplatky.
 - Skupina = tajný odkaz (192 bitů náhody). Kdo odkaz má, vidí a upravuje skupinu, takže ho posílej jen partě.
 - Klíč se drží v části URL za `#`, takže se neposílá na server a neukládá do logů. Po otevření ho appka z adresního řádku smaže.

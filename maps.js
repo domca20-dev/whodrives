@@ -569,6 +569,8 @@ function renderTripSheet() {
   const over = cars().some(overCap);
   const ready = tp.res && !tp.busy && !tp.err && (tp.riders.length >= 2 || tp.car2) && !needTime && !over && (!tp.car2 || tp.res2);
   const n = tp.riders.length - 1 + (tp.car2 ? tp.car2.riders.length : 0);
+  const canLoc = !!grp()?.secret && addrAllowed() && (!meId() || meId() === tp.driver);
+  const startHere = canLoc && locPref() ? `<button class="link-btn center" data-act="start-here" type="button">Znám cestu – vyrazit bez navigace, ať parta vidí polohu živě</button>` : '';
   const sendBlock = `<button class="btn outline block" style="margin-top:8px" data-act="tp-share" type="button" aria-expanded="${!!tp.send}">📣 ${tp.send ? 'Skrýt posílání časů' : 'Poslat partě časy'}</button>
     ${tp.send && ready ? sendPanelHtml(tpTrips()) : ''}`;
   const placeBlock = `
@@ -632,6 +634,8 @@ function renderTripSheet() {
     <button class="${tp.nav === k ? 'on' : ''}" data-tp="nav" data-v="${k}" type="button" role="radio" aria-checked="${tp.nav === k}">${NAV_NAMES[k]}</button>`).join('')}
   </div>
   ${tp.res && needsLegs(tp.nav, tp.res.order.length) ? `<span class="hint">${tp.nav === 'waze' ? 'Waze neumí víc zastávek najednou' : 'Google Maps v mobilu zvládne jen 3 zastávky'} – povedu tě po úsecích, další zastávku spustíš z appky.</span>` : ''}
+  ${canLoc ? `<div class="tog" style="margin-top:10px"><div id="lblLoc"><b>📍 Ukázat partě, kde jsem</b><small>Během jízdy uvidí tvoji polohu a kdy u nich budeš. Jen dokud máš WhoDrives otevřené.</small></div>
+    <button class="sw2" data-tp="loc" role="switch" aria-checked="${locPref()}" aria-labelledby="lblLoc" type="button"></button></div>` : ''}
 
   ${ready
     ? (isFuture(tpDep())
@@ -639,6 +643,7 @@ function renderTripSheet() {
          ${sendBlock}
          <span class="hint">Jízda se uloží celé partě. Až budete vyrážet, klepni v liště na „Vyrazit“.</span>`
       : `<a class="btn primary block" style="margin-top:16px" data-act="start-trip" href="${esc(navUrl(buildTrip()))}" target="_blank" rel="noopener noreferrer">▶ ${back ? 'Rozvézt' : 'Vyrazit'} · ${NAV_NAMES[tp.nav]}</a>
+         ${startHere}
          ${sendBlock}
          ${geoPerm === 'granted' ? `<span class="hint ok">📍 ${back ? 'Doma' : 'Po příjezdu'} stačí otevřít appku – jízda se ukončí sama.</span>`
            : '<button class="link-btn" data-act="geo-allow" type="button">📍 Povolit polohu, ať se jízda v cíli ukončí sama</button>'}`)
@@ -701,6 +706,7 @@ function tripClick(t) {
   if (k === 'rider') tp.riders = tp.riders.includes(id) ? tp.riders.filter(x => x !== id) : [...tp.riders, id];
   if (k === 'dest') { const p = presets().find(x => x.id === id); if (p?.place) { tp.dest = { ...p.place, label: p.label, preset: p.id }; if (tp.dir === 'back') tp.from = 'event'; } }
   if (k === 'back' || k === 'night' || k === 'sober' || k === 'log') { tp[k] = !tp[k]; return renderTripSheet(); }
+  if (k === 'loc') { setLocPref(!locPref()); return renderTripSheet(); }
   if (k === 'when') {
     tp.when = t.dataset.v;
     if (tp.when === '15' || tp.when === '30') tp.at = Math.ceil((Date.now() + +tp.when * 60e3) / 300000) * 300000;
@@ -777,6 +783,9 @@ function tripBarsHtml() {
       </section>`;
     }
     const old = Date.now() - t.ts > 12 * 3600e3;
+    const loc = locOf(t.id), driving = myDriveTrip()?.id === t.id;
+    const live = driving ? locOwnLine() : loc ? `<div class="tb-loc">${locLine(t, loc)}</div>` : '';
+    const where = !driving && loc ? `<button class="btn sm accent" data-act="loc-view" data-id="${t.id}" type="button">🗺 Kde je?</button>` : '';
     const sub = t.legs && pickLeft
       ? `Další zastávka: <b>${esc(next.name)}</b>${mine}`
       : `${summary} · ${t.ret ? 'doma' : 'v cíli'} kolem ${hm(t.dep + t.mins * 60e3)}${mine}`;
@@ -784,8 +793,9 @@ function tripBarsHtml() {
       <div class="tb-top"><span class="tb-lbl">${old ? '⏰ Jízda pořád běží' : t.ret ? '🏠 Rozvoz probíhá' : '🚗 Jízda probíhá'}</span><small>${esc(dateLabel(t.ts))}</small></div>
       <b class="tb-title">${esc(d.name)}${youTag(t.driver)} → ${esc(t.label)}</b>
       <small class="tb-sub">${sub}</small>
+      ${live}
       <div class="tb-acts">
-        ${navLink('accent', 'Navigovat', 'trip-nav')}
+        ${where || navLink('accent', 'Navigovat', 'trip-nav')}
         ${t.legs && pickLeft ? `<button class="btn sm glass" data-act="trip-next" data-id="${t.id}" type="button">✓ Vyzvednuto: ${esc(next.name)}</button>` : ''}
         <button class="btn sm light" data-act="trip-done" data-id="${t.id}" type="button">🏁 ${t.ret ? 'Hotovo' : 'Dojeli jsme'}</button>
         ${share}${cancel}
@@ -797,6 +807,7 @@ function tripBarsHtml() {
 function finishTrip(id, auto) {
   const doc = grp()?.docs['t:' + id]?.d;
   if (!doc) return;
+  if (locOf(id)) del('loc:' + id);
   if (doc.ret && !doc.log) {
     del('t:' + id); rememberTrip(id, false); render();
     return toast(`🏠 ${auto ? 'Jsi doma – ' : ''}rozvoz hotový. Cesta zpět už je v bilanci.`, { label: 'Vrátit', run: () => { put('t:' + id, doc); rememberTrip(id, true); render(); } });
@@ -834,10 +845,182 @@ async function checkArrival() {
   } finally { arrivalBusy = false; }
 }
 function startTripWatch() {
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(checkArrival, 800); });
+  document.addEventListener('visibilitychange', () => { updateLocShare(); if (document.visibilityState === 'visible') setTimeout(checkArrival, 800); });
   setInterval(checkArrival, 45000);
+  setInterval(updateLocShare, 15000);
   setTimeout(checkArrival, 1500);
 }
+
+/* ---------- Live position of the driver during a trip ----------
+   The driver's phone sends its position (end-to-end encrypted like everything else) as doc loc:<trip id>
+   while WhoDrives is open on its screen, and keeps the screen on. A web app gets no GPS in the background,
+   so when the driver switches to a navigation app the others see the last position and how old it is.
+   Each update also carries arrival times worked out by Mapy.com (one route call per ~90 s for everybody). */
+const LOC_PREF = 'whodrives-plus.shareLoc';
+const LOC_EVERY = 20e3, LOC_ROUTE_EVERY = 90e3, LOC_STALE = 3 * 60e3;
+const locPref = () => { try { return localStorage.getItem(LOC_PREF) !== '0'; } catch (e) { return true; } };
+function setLocPref(on) { try { localStorage.setItem(LOC_PREF, on ? '1' : '0'); } catch (e) {} }
+let locWatch = null, locBusy = false, locSent = null, wakeLock = null, locSheetTrip = null, locPoll = null;
+
+const locOf = id => { const v = grp()?.docs['loc:' + id]; return v && !v.del && v.d ? v.d : null; };
+
+/** The running trip this phone drives (or started, if it hasn't said who it is). Only shared, encrypted groups. */
+function myDriveTrip() {
+  const g = grp();
+  if (!g?.secret || g.joining || !addrAllowed(g)) return null;
+  const me = meId(), mine = myTrips();
+  return activeTrips().find(t => !t.planned && (me ? t.driver === me : mine.has(t.id))) || null;
+}
+
+async function keepScreenOn(on) {
+  try {
+    if (on && !wakeLock && navigator.wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    } else if (!on && wakeLock) { const w = wakeLock; wakeLock = null; await w.release(); }
+  } catch (e) { wakeLock = null; }
+}
+
+/** Start/stop sending; called after every render, on visibility changes and periodically. */
+function updateLocShare() {
+  const t = myDriveTrip();
+  const on = !!t && locPref() && document.visibilityState === 'visible' && 'geolocation' in navigator;
+  if (on && locWatch == null) {
+    locWatch = navigator.geolocation.watchPosition(p => { onLocFix(p).catch(() => {}); }, () => {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 60000 });
+    keepScreenOn(true);
+  } else if (!on && locWatch != null) {
+    navigator.geolocation.clearWatch(locWatch);
+    locWatch = null; locSent = null;
+    keepScreenOn(false);
+  }
+  tidyLocs();
+}
+
+/** Positions of trips that have ended are removed by whichever phone notices first. */
+function tidyLocs() {
+  const g = grp();
+  if (!g || g.joining) return;
+  const live = new Set(activeTrips().filter(t => !t.planned).map(t => t.id));
+  for (const l of docsOf(g, 'loc:')) if (!live.has(l.id) && Date.now() - l.at > 10 * 60e3) del('loc:' + l.id);
+}
+
+async function onLocFix(p) {
+  const t = myDriveTrip();
+  if (!t || !locPref() || locBusy) return;
+  const pos = { lat: p.coords.latitude, lon: p.coords.longitude }, now = Date.now();
+  const moved = locSent ? haversine(locSent.pos, pos) : Infinity;
+  if (locSent && now - locSent.at < LOC_EVERY && moved < 300) return; // every 20 s, sooner after a bigger move
+  locBusy = true;
+  try {
+    const prev = locOf(t.id);
+    // pickups already behind us: finished legs, or we came within 200 m (and so everything before it)
+    const done = new Set(prev?.by === t.driver ? prev.done : []);
+    t.stops.forEach((s, i) => { if (i < (t.leg || 0) || haversine(pos, s) <= 200) done.add(s.id); });
+    const last = t.stops.reduce((k, s, i) => (done.has(s.id) ? i : k), -1);
+    t.stops.forEach((s, i) => { if (i < last) done.add(s.id); });
+    const left = t.stops.filter(s => !done.has(s.id));
+    let arr = prev?.arr || {}, etaAt = prev?.etaAt || 0;
+    if (now - etaAt > LOC_ROUTE_EVERY || moved > 2000 || left.length !== t.stops.length - (prev?.done || []).length) {
+      try {
+        const r = await routeM(pos, t.end, left);
+        const parts = Array.isArray(r.parts) ? r.parts : [];
+        let cum = 0;
+        arr = {};
+        left.forEach((s, i) => { cum += +parts[i]?.duration || 0; arr[s.id] = now + cum * 1000; });
+        arr.end = now + (+r.duration) * 1000;
+        etaAt = now;
+      } catch (e) { /* keep the last estimate */ }
+    }
+    if (!myDriveTrip() || !locPref()) return; // trip ended or sharing switched off meanwhile
+    put('loc:' + t.id, { lat: pos.lat, lon: pos.lon, acc: p.coords.accuracy, at: now, by: t.driver, done: [...done], arr, etaAt });
+    locSent = { pos, at: now };
+  } finally { locBusy = false; }
+}
+
+const agoText = ms => (ms < 60e3 ? 'teď' : ms < 3600e3 ? `před ${Math.round(ms / 60e3)} min` : 'před víc než hodinou');
+const minsTo = t => Math.max(0, Math.round((t - Date.now()) / 60e3));
+const kmText = m => (m < 950 ? `${Math.max(50, Math.round(m / 50) * 50)} m` : `${num(m / 1000, m < 9500 ? 1 : 0)} km`);
+
+/** What the waiting person wants to know: how far, when, how fresh. */
+function locInfo(t, loc) {
+  const me = meId(), age = Date.now() - loc.at;
+  const myStop = me && me !== t.driver ? t.stops.find(s => s.id === me) : null;
+  const waiting = !!myStop && !loc.done.includes(me);
+  const target = waiting ? myStop : t.end;
+  return { d: M(t.driver), age, stale: age > LOC_STALE, waiting, myStop, target, dist: haversine(loc, target), at: waiting ? loc.arr[me] : loc.arr.end };
+}
+function locLine(t, loc) {
+  const i = locInfo(t, loc), name = esc(i.d.name);
+  if (i.stale) return `📍 Poslední poloha ${agoText(i.age)} – ${name} má asi otevřenou navigaci.`;
+  const when = i.at ? (i.at > Date.now() ? `asi v <b>${hm(i.at)}</b> (za ${minsTo(i.at)} min)` : '<b>každou chvíli</b>') : '';
+  return i.waiting
+    ? `📍 ${name} je ${kmText(i.dist)} od tebe${when ? ` • u tebe ${when}` : ''}`
+    : `📍 ${t.ret ? 'Domů' : 'V cíli'} ${when || `– zbývá ${kmText(i.dist)}`}`;
+}
+/** The driver's own line in the trip bar. */
+function locOwnLine() {
+  return locPref()
+    ? `<div class="tb-loc">📍 Parta vidí, kde jsi, dokud máš WhoDrives otevřené. <button class="link-btn" data-act="loc-off" type="button">Vypnout</button></div>`
+    : `<div class="tb-loc">📍 Polohu partě neukazuješ. <button class="link-btn" data-act="loc-on" type="button">Ukázat</button></div>`;
+}
+
+const asciiInitial = s => String(s || '').normalize('NFD').replace(/[^A-Za-z0-9]/g, '').slice(0, 1).toUpperCase() || 'R';
+function locMapUrl(t, loc, i) {
+  const key = (window.WHODRIVES_CONFIG || {}).mapyKey;
+  const mk = (color, label, p) => 'markers=' + encodeURIComponent(`color:${color};size:normal;label:${label};${p.lon},${p.lat}`);
+  const q = ['width=340', 'height=210', 'scale=2', 'padding=36', 'mapset=basic', 'lang=cs', 'format=webp', // ~90 kB instead of ~280 kB png; logo and © are in the image
+    mk('#FF6B00', asciiInitial(i.d.name), loc), mk(i.waiting ? '#1E824C' : '#111111', i.waiting ? 'Ty' : 'C', i.target)];
+  if (i.dist < 300) q.push('zoom=16'); // don't zoom to the street corner when they're almost there
+  return `${MAPY_API}/static/map?${q.join('&')}&apikey=${encodeURIComponent(key)}`;
+}
+
+function openLocSheet(id) {
+  locSheetTrip = id;
+  openSheetShell(`${sheetHead('Kde je řidič?')}<div id="locBox"></div>
+    <div class="sheet-acts"><button class="btn soft" data-act="close-modal" type="button">Zavřít</button></div>`, 'loc');
+  renderLocSheet();
+  clearInterval(locPoll);
+  locPoll = setInterval(() => {
+    if (sheetKind !== 'loc') { clearInterval(locPoll); locPoll = null; return; }
+    if (document.visibilityState === 'visible') scheduleSync(0); // fresher than the usual 20 s while watching
+    renderLocSheet();
+  }, 10000);
+}
+function renderLocSheet() {
+  const box = document.getElementById('locBox');
+  if (!box || sheetKind !== 'loc') return;
+  const t = activeTrips().find(x => x.id === locSheetTrip), loc = t && locOf(t.id);
+  if (!t || !loc) { box.innerHTML = '<p class="hint lead">Jízda už skončila, nebo řidič polohu teď nesdílí.</p>'; return; }
+  const i = locInfo(t, loc), name = esc(i.d.name);
+  const h = document.getElementById('sheetTitle');
+  if (h) h.textContent = `Kde je ${i.d.name}?`;
+  const src = locMapUrl(t, loc, i), img = box.querySelector('img.loc-map');
+  const facts = `
+    <div><b>${kmText(i.dist)}</b><small>${i.waiting ? 'od tebe' : t.ret ? 'od domova' : 'do cíle'} vzdušnou čarou</small></div>
+    <div><b>${i.at ? (i.at > Date.now() ? hm(i.at) : 'teď') : '–'}</b><small>${i.waiting ? 'u tebe' : t.ret ? 'doma' : 'v cíli'}${i.at && i.at > Date.now() ? ` • za ${minsTo(i.at)} min` : ''}</small></div>
+    <div class="${i.stale ? 'neg' : ''}"><b>${agoText(i.age)}</b><small>poslední poloha</small></div>`;
+  const note = i.stale
+    ? `<p class="hint">${name} má nejspíš otevřenou navigaci. Poloha se obnoví, až se vrátí do WhoDrives.</p>`
+    : '<p class="hint">Obnovuje se samo, dokud má řidič WhoDrives otevřené.</p>';
+  if (img && img.getAttribute('src') === src) { // same spot: only refresh the numbers, keep the image
+    box.querySelector('.loc-facts').innerHTML = facts;
+    box.querySelector('.loc-note').innerHTML = note;
+    return;
+  }
+  box.innerHTML = `
+    <div class="loc-mapbox"><img class="loc-map" src="${esc(src)}" width="340" height="210" alt="Mapa: kde je ${name}" referrerpolicy="strict-origin">
+      <span class="loc-noimg">Mapu se teď nepodařilo načíst.</span></div>
+    <div class="loc-facts">${facts}</div>
+    <div class="loc-note">${note}</div>
+    <div class="loc-acts">
+      <a class="btn outline" href="https://mapy.com/fnc/v1/showmap?mapset=basic&center=${loc.lon},${loc.lat}&zoom=16&marker=true" target="_blank" rel="noopener noreferrer">🗺 Otevřít v Mapy.com</a>
+      ${i.d.phone ? `<a class="btn outline" href="tel:${esc(i.d.phone)}">📞 Zavolat řidiči</a>` : ''}
+    </div>`;
+}
+// a map that doesn't load (offline, credits used up) gets a plain note instead of a broken image
+document.addEventListener('error', e => {
+  if (e.target?.classList?.contains('loc-map')) e.target.closest('.loc-mapbox')?.classList.add('noimg');
+}, true);
 
 /* ---------- Actions (merged into app.js actions) ---------- */
 const mapActions = {
@@ -930,10 +1113,30 @@ const mapActions = {
     render();
   },
   'trip-done': t => finishTrip(t.dataset.id, false),
+  'loc-view': t => openLocSheet(t.dataset.id),
+  'loc-off': () => {
+    setLocPref(false);
+    const t = myDriveTrip();
+    if (t && locOf(t.id)) del('loc:' + t.id);
+    updateLocShare(); render();
+    toast('📍 Polohu už partě neukazuješ.');
+  },
+  'loc-on': () => { setLocPref(true); render(); toast('📍 Parta teď vidí, kde jsi. Nech WhoDrives otevřené.'); },
+  // start without opening a navigation app: WhoDrives stays on screen, so the others see the position live
+  'start-here': () => {
+    if (!tp?.res) return;
+    const id = tp.id, trip2 = buildTrip2();
+    put('t:' + id, buildTrip());
+    if (trip2) put('t:' + rid(), trip2);
+    if (tp.dir === 'back') try { localStorage.removeItem(RET_KEY); } catch (e) {}
+    rememberTrip(id, true);
+    closeSheet(); tab = 'home'; render();
+    toast('🚗 Šťastnou cestu! Nech WhoDrives otevřené – parta uvidí, kde jsi.');
+  },
   'trip-cancel': t => {
     const id = t.dataset.id, doc = grp().docs['t:' + id]?.d;
     if (!doc || !confirm('Zrušit probíhající jízdu? Do bilance se nic nezapíše.')) return;
-    del('t:' + id); rememberTrip(id, false); render();
+    del('t:' + id); if (locOf(id)) del('loc:' + id); rememberTrip(id, false); render();
     toast('Jízda zrušena.', { label: 'Vrátit', run: () => { put('t:' + id, doc); render(); } });
   }
 };

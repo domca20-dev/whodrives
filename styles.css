@@ -758,3 +758,22 @@ a.btn { display: block; text-align: center; text-decoration: none; }
 .send-acts .muted { color: var(--muted); font-size: .76rem; }
 .send-row.sent { border-color: var(--pos); }
 .send-row.sent .main b::after { content: " ✓ odesláno"; color: var(--pos); font-size: .74rem; font-weight: 800; }
+
+/* ---------- Live position of the driver ---------- */
+.tb-loc { margin-top: 8px; padding: 8px 10px; border-radius: 12px; background: rgba(255,255,255,.08); font-size: .8rem; line-height: 1.35; color: rgba(255,255,255,.85); }
+.tb-loc b { color: #fff; }
+.tb-loc .link-btn { padding: 0; font-size: .8rem; color: var(--accent); }
+:root[data-theme="dark"] .tb-loc { background: var(--chip); color: var(--ink); }
+:root[data-theme="dark"] .tb-loc b { color: var(--ink); }
+.loc-mapbox { position: relative; margin-top: 6px; border-radius: 16px; overflow: hidden; background: var(--chip); aspect-ratio: 340 / 210; }
+.loc-map { display: block; width: 100%; height: 100%; object-fit: cover; }
+.loc-noimg { display: none; position: absolute; inset: 0; place-items: center; text-align: center; padding: 16px; color: var(--muted); font-size: .85rem; }
+.loc-mapbox.noimg .loc-map { display: none; }
+.loc-mapbox.noimg .loc-noimg { display: grid; }
+.loc-facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 12px; }
+.loc-facts > div { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 10px; text-align: center; min-width: 0; }
+.loc-facts b { display: block; font-size: 1.05rem; font-weight: 900; white-space: nowrap; }
+.loc-facts small { display: block; color: var(--muted); font-size: .72rem; margin-top: 2px; }
+.loc-facts .neg b { color: var(--neg); }
+.loc-acts { display: grid; gap: 8px; margin-top: 12px; }
+.loc-acts .btn { text-align: center; text-decoration: none; }
