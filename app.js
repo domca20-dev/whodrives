@@ -243,8 +243,20 @@ const meSkipped = (g = grp()) => !!readMap(ME_SKIP)[g.id];
 const PROFILE_KEY = 'whodrives-plus.profile';
 const readProfile = () => readMap(PROFILE_KEY);
 const saveProfile = p => writeMap(PROFILE_KEY, p);
-/** Just joined a shared group and haven't said who you are yet → welcome sheet first (before the wheel). */
-const needsWelcome = (g = grp()) => !!g && !!g.secret && !g.demo && !g.joining && !meId(g) && !meSkipped(g) && members().length > 0;
+/** In a shared group and haven't said which member you are yet → welcome sheet first (before the wheel). */
+const needsWelcome = (g = grp()) => !!g && !!g.secret && !g.demo && !g.joining && !meId(g) && members().length > 0;
+/** Your own details are complete: name, phone, e-mail and (with maps) the address. The account is optional. */
+const profileOk = (p = readProfile()) =>
+  !!(p.name && PHONE_RE.test(p.phone || '') && EMAIL_RE.test(p.email || '') && (!MAPY_ON || p.place?.lat != null));
+/** Copies what this phone knows about you into your member card in a group, where the group doesn't have it yet. */
+function fillMeFromProfile(g, pf = readProfile()) {
+  const id = meId(g), m = id && g.docs['m:' + id]?.d;
+  if (!m || !addrAllowed(g)) return;
+  const add = {};
+  for (const k of ['phone', 'email', 'iban']) if (!m[k] && pf[k]) add[k] = pf[k];
+  if (!m.place && pf.place && MAPY_ON) add.place = pf.place;
+  if (Object.keys(add).length) put('m:' + id, { ...m, ...add }, g);
+}
 const youTag = id => (id && id === meId() ? ' <span class="tag you">ty</span>' : '');
 
 /* =====================================================================
@@ -648,6 +660,8 @@ function renderOnboard() {
     <p>Appka hlídá, kdo kolik odřídil, a férově vybere dalšího řidiče. Kdo nemá auto, dorovná to QR platbou.</p>
     <button class="btn primary" data-act="new-group" type="button">Založit skupinu</button>
     <button class="btn outline block" data-act="demo" type="button">Vyzkoušet na ukázkových datech</button>
+    ${SYNC_ON ? '<span class="hint" style="margin-top:14px">Pozvali tě do party? Otevři odkaz z pozvánky – přidáš se jedním klepnutím.</span>' : ''}
+    ${readProfile().name ? `<button class="link-btn center" data-act="profile-edit" type="button">👤 ${esc(readProfile().name)} – moje údaje</button>` : ''}
     ${SYNC_ON ? '' : '<span class="hint" style="margin-top:16px">Data se zatím ukládají jen v tomhle prohlížeči.</span>'}
   </div>`;
 }
@@ -922,11 +936,14 @@ function render({ animate = false } = {}) {
    ===================================================================== */
 let draft = null, qrCtx = null, lastFocus = null, sheetKind = null;
 const BG = ['#top', '#view', '#tabs', '#fab'];
-const sheetHead = title => `<div class="grab" aria-hidden="true"></div>
+const sheetHead = (title, closable = true) => `<div class="grab" aria-hidden="true"></div>
   <div class="sheet-head"><h3 id="sheetTitle" tabindex="-1">${esc(title)}</h3>
-  <button class="close-x" data-act="close-modal" type="button" aria-label="Zavřít">${icons.x}</button></div>`;
+  ${closable ? `<button class="close-x" data-act="close-modal" type="button" aria-label="Zavřít">${icons.x}</button>` : ''}</div>`;
+// a sheet that has to be finished (saying who you are): no close button, scrim and Escape do nothing
+let sheetLock = false;
 
 function openSheetShell(html, kind = 'generic') {
+  sheetLock = false;
   lastFocus = document.activeElement;
   $('#toast').classList.remove('show'); toastAction = null;
   sheetKind = kind;
@@ -938,7 +955,7 @@ function openSheetShell(html, kind = 'generic') {
   requestAnimationFrame(() => (document.querySelector('#sheet [autofocus]') || $('#sheetTitle'))?.focus({ preventScroll: true }));
 }
 function closeSheet() {
-  if (!$('#app').classList.contains('open')) return;
+  if (sheetLock || !$('#app').classList.contains('open')) return;
   $('#app').classList.remove('open');
   BG.forEach(s => $(s).removeAttribute('inert'));
   draft = null; qrCtx = null; sheetKind = null; tp = null;
@@ -962,13 +979,26 @@ function wheelOnOpen() {
 function wheelCheck() {
   if (!wheelArmed || document.visibilityState === 'hidden') return;
   const g = grp();
-  if (!g || g.joining) return; // still loading – stay armed
+  if (g?.joining) return; // still loading – stay armed
   if (wheel || $('#app').classList.contains('open')) return; // a sheet is open – stay armed, try again when it closes
-  if (needsWelcome(g)) return openWelcome(); // the newcomer first says who they are, the wheel comes after
+  if (identityGate(g)) return; // first say who you are, the wheel comes after
   wheelArmed = false;
-  if (members().length < 2) return;
+  if (!g || members().length < 2) return;
   const p = pickDriver();
   if (p.tied.length && !wheelSeen(p)) openWheel(p);
+}
+
+/**
+ * Nobody uses the app anonymously. On the first open (invite link or not) the person fills in their details
+ * once per phone; in a shared group they also say which member they are. These sheets can't be closed.
+ * Returns true when it opened one.
+ */
+function identityGate(g = grp()) {
+  if (needsWelcome(g)) { openWelcome({ gate: true }); return true; }
+  if (profileOk()) { if (g) fillMeFromProfile(g); return false; }
+  if (g && !g.demo && meId(g)) { openMemberSheet(meId(g), { me: true, gate: true }); return true; }
+  openProfileSheet({ gate: true });
+  return true;
 }
 
 function wheelSvg(segs) {
@@ -1376,78 +1406,145 @@ function openSettingsSheet(first = false) {
   openSheetShell(`${sheetHead(first ? 'Nová skupina' : 'Upravit skupinu')}
     <label class="fld"><span>Název skupiny</span><input class="inp" id="fTitle" maxlength="60" placeholder="např. Florbal – čtvrtek" value="${esc(s.title)}" autofocus></label>
     <label class="fld"><span>Typ</span><select class="inp" id="fKind">${KINDS.map(k => `<option ${k === s.kind ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select></label>
-    ${first ? `
-      <label class="fld"><span>Tvoje jméno</span><input class="inp" id="fMe" maxlength="30" autocomplete="given-name" placeholder="např. Adam" value="${esc(pf.name || '')}"></label>
+    ${first && !pf.name ? `
+      <label class="fld"><span>Tvoje jméno</span><input class="inp" id="fMe" maxlength="30" autocomplete="given-name" placeholder="např. Adam" value=""></label>
       <div class="sw-row"><div id="lblMeCar"><b>🚗 Mám auto</b><small>Můžu vozit ostatní</small></div>
-      <button class="sw2" id="fMeCar" data-s="toggle" role="switch" aria-checked="${pf.car !== false}" aria-labelledby="lblMeCar" type="button"></button></div>
-      <span class="hint">Ostatní přidáš v dalším kroku nebo je pozveš odkazem.</span>` : ''}
+      <button class="sw2" id="fMeCar" data-s="toggle" role="switch" aria-checked="true" aria-labelledby="lblMeCar" type="button"></button></div>` : ''}
+    ${first && pf.name ? `<p class="hint lead">Zakládáš jako <b>${esc(pf.name)}</b> ${pf.car !== false ? '· 🚗 s autem' : '· bez auta'}. Tvoje údaje se do skupiny doplní samy.</p>` : ''}
+    ${first ? '<span class="hint">Ostatní přidáš v dalším kroku nebo je pozveš odkazem.</span>' : ''}
     <div class="sheet-acts">
       <button class="btn soft" data-act="close-modal" type="button">Zrušit</button>
       <button class="btn primary" data-act="${first ? 'create-group' : 'save-settings'}" type="button">${first ? 'Založit' : 'Uložit'}</button>
     </div>`, 'settings');
 }
 
-/**
- * Member details. With `me`, it is the person's own profile: prefilled from what this phone remembers,
- * browser autofill allowed, and saving also remembers it here for the next group.
- */
-function openMemberSheet(id, { me = false } = {}) {
-  const m = id ? members().find(x => x.id === id) : null;
-  if (id && !m) return;
-  const pf = me ? readProfile() : {};
-  const has = v => v != null && v !== '';
-  const v = k => (has(m?.[k]) ? m[k] : pf[k]); // own data: what the group already has, else what this phone remembers
-  const priv = addrAllowed(), ac = a => (me ? a : 'off');
-  const car = m ? m.car : pf.car !== false, seats = m?.seats || pf.seats || 5;
-  const title = me ? (m ? 'Tvoje údaje' : 'Přidej se do party') : (m ? 'Upravit člena' : 'Nový člen');
-  openSheetShell(`${sheetHead(title)}
-    ${me ? `<p class="hint lead">Vyplň jednou – tenhle telefon si údaje zapamatuje a v dalších skupinách je předvyplní. Uvidí je jen lidé ve skupině${priv ? ' a jsou šifrované' : ''}.</p>` : ''}
-    <label class="fld"><span>${me ? 'Tvoje jméno' : 'Jméno'}</span><input class="inp" id="fName" maxlength="30" autocomplete="${ac('given-name')}" placeholder="např. Michal" value="${esc(m?.name || pf.name || '')}" ${m || pf.name ? '' : 'autofocus'}></label>
+/** Name, phone, e-mail, address, car and account: the same fields for a member card and for your own details. */
+function personFieldsHtml(v, { me, priv, maps }) {
+  const ac = a => (me ? a : 'off');
+  return `
+    <label class="fld"><span>${me ? 'Tvoje jméno' : 'Jméno'}</span><input class="inp" id="fName" maxlength="30" autocomplete="${ac('given-name')}" placeholder="např. Michal" value="${esc(v.name || '')}" ${v.name ? '' : 'autofocus'}></label>
     ${priv ? `<label class="fld"><span>Telefon</span>
-      <input class="inp" id="fPhone" type="tel" inputmode="tel" autocomplete="${ac('tel')}" maxlength="20" placeholder="777 123 456" value="${esc(phoneLocal(v('phone')))}">
+      <input class="inp" id="fPhone" type="tel" inputmode="tel" autocomplete="${ac('tel')}" maxlength="20" placeholder="777 123 456" value="${esc(phoneLocal(v.phone))}">
       <span class="hint" id="phoneHint">${me ? 'Na tohle číslo ti řidič jedním klepnutím pošle, kdy tě nabere.' : 'Na tohle číslo mu pošleš časy jízdy jedním klepnutím.'}</span>
     </label>
     <label class="fld"><span>E-mail</span>
-      <input class="inp" id="fEmail" type="email" inputmode="email" autocomplete="${ac('email')}" maxlength="80" placeholder="jmeno@email.cz" value="${esc(v('email') || '')}">
+      <input class="inp" id="fEmail" type="email" inputmode="email" autocomplete="${ac('email')}" maxlength="80" placeholder="jmeno@email.cz" value="${esc(v.email || '')}">
     </label>` : ''}
-    ${mapsReady() ? placeFieldHtml('member', v('place'), {
+    ${maps ? placeFieldHtml('member', v.place, {
       label: me ? 'Adresa – kde tě nabírají' : 'Kde nastupuje',
       hint: me ? 'Stačí roh ulice nebo zastávka. Podle ní appka naplánuje trasu.' : 'Stačí roh ulice nebo zastávka, kde ho můžou nabrat. Adresu vidí jen lidé ve skupině a je šifrovaná.',
       gps: true
     }) : ''}
     <div class="sw-row"><div id="lblCar"><b>🚗 ${me ? 'Mám auto' : 'Má auto'}</b><small>${me ? 'Můžu vozit ostatní' : 'Může být řidič a vyrovnává řízením'}</small></div>
-    <button class="sw2" id="fCar" data-s="toggle" role="switch" aria-checked="${car}" aria-labelledby="lblCar" type="button"></button></div>
+    <button class="sw2" id="fCar" data-s="toggle" role="switch" aria-checked="${v.car}" aria-labelledby="lblCar" type="button"></button></div>
     <label class="fld"><span>Míst v autě (i s řidičem)</span>
-      <select class="inp" id="fSeats">${[2, 3, 4, 5, 6, 7, 8, 9].map(k => `<option value="${k}" ${k === seats ? 'selected' : ''}>${k}${k === 5 ? ' – běžné auto' : k >= 7 ? ' – velké auto' : ''}</option>`).join('')}</select>
+      <select class="inp" id="fSeats">${[2, 3, 4, 5, 6, 7, 8, 9].map(k => `<option value="${k}" ${k === v.seats ? 'selected' : ''}>${k}${k === 5 ? ' – běžné auto' : k >= 7 ? ' – velké auto' : ''}</option>`).join('')}</select>
       <span class="hint">Podle toho appka pozná, kdy je potřeba druhé auto.</span>
     </label>
-    <label class="fld"><span>${me ? 'Bankovní účet na vyrovnání' : 'Číslo účtu pro QR platby'}</span>
-      <input class="inp" id="fIban" inputmode="text" autocomplete="off" spellcheck="false" maxlength="42" placeholder="123456789/0800 nebo CZ…" value="${esc(ibanToLocal(v('iban')))}">
+    <label class="fld"><span>${me ? 'Bankovní účet na vyrovnání (nepovinné)' : 'Číslo účtu pro QR platby'}</span>
+      <input class="inp" id="fIban" inputmode="text" autocomplete="off" spellcheck="false" maxlength="42" placeholder="123456789/0800 nebo CZ…" value="${esc(ibanToLocal(v.iban))}">
       <span class="hint" id="ibanHint">${me ? 'Sem ti pošlou peníze ti, kdo s tebou jezdí a nemají auto.' : 'Na tenhle účet pošlou peníze ti, kdo nemají auto. Uvidí ho jen lidé ve skupině.'}</span>
-    </label>
+    </label>`;
+}
+
+/**
+ * Reads and checks the person fields. Your own details need name, phone, e-mail and address (the account is optional);
+ * someone else's card only the name. Returns null after marking what is missing or wrong.
+ */
+async function readPersonForm(btn, { me, priv, maps, others = [] }) {
+  const fail = (fid, msg, hint) => {
+    const h = hint && document.getElementById(hint);
+    if (h) { h.dataset.orig ??= h.textContent; h.className = 'hint err'; h.textContent = msg; }
+    fieldError(fid, msg);
+    return null;
+  };
+  document.querySelectorAll('#sheet .hint.err[data-orig]').forEach(h => { h.className = 'hint'; h.textContent = h.dataset.orig; }); // a fixed field drops its old error
+  const lc = x => x.toLocaleLowerCase('cs');
+  const name = val('fName').trim();
+  if (!name) return fail('fName', me ? 'Zadej svoje jméno.' : 'Zadej jméno.');
+  const ph = priv ? parsePhone(val('fPhone')) : { phone: '' };
+  if (ph.error) return fail('fPhone', ph.error, 'phoneHint');
+  if (me && priv && !ph.phone) return fail('fPhone', 'Zadej telefon – pošlou ti na něj, kdy tě naberou.', 'phoneHint');
+  const email = priv ? val('fEmail').trim() : '';
+  if (email && !EMAIL_RE.test(email)) return fail('fEmail', 'E-mail nevypadá správně.');
+  if (me && priv && !email) return fail('fEmail', 'Zadej e-mail.');
+  const acc = parseAccount(val('fIban'));
+  if (acc.error) return fail('fIban', acc.error, 'ibanHint');
+  if (others.some(n => lc(n) === lc(name))) return fail('fName', 'Takové jméno už ve skupině je – přidej třeba iniciálu.');
+  let place = null, placeLater = false;
+  if (maps) {
+    const found = await withBusy(btn, () => resolvePlace('member'));
+    if (!found && !(me && placeDown)) { toast('Adresu se nepodařilo najít – oprav ji, nebo vyber ze seznamu.'); return null; }
+    place = placeState.member || null;
+    if (me && !place) {
+      if (!placeDown) { // nothing typed
+        const el = document.querySelector('[data-place="member"]'), box = document.getElementById('sg-member');
+        if (box) box.innerHTML = '<span class="hint err">Zadej adresu – stačí roh ulice nebo zastávka.</span>';
+        if (el) { el.classList.add('bad'); el.focus(); }
+        return null;
+      }
+      placeLater = true; // Mapy.com doesn't answer right now: don't lock anyone out, ask again next time
+    }
+  }
+  return { name, phone: ph.phone, email, iban: acc.iban || '', car: checked('fCar'), seats: +val('fSeats') || 5, place, placeLater };
+}
+
+/**
+ * Member details. With `me`, it is the person's own profile: prefilled from what this phone remembers,
+ * browser autofill allowed, and saving also remembers it here for the next group.
+ * With `gate`, it is part of saying who you are and can't be closed.
+ */
+function openMemberSheet(id, { me = false, gate = false } = {}) {
+  const m = id ? members().find(x => x.id === id) : null;
+  if (id && !m) return;
+  const pf = me ? readProfile() : {};
+  const has = x => x != null && x !== '';
+  const v = k => (has(m?.[k]) ? m[k] : pf[k]); // own data: what the group already has, else what this phone remembers
+  const priv = addrAllowed();
+  const title = me ? (m ? 'Tvoje údaje' : 'Přidej se do party') : (m ? 'Upravit člena' : 'Nový člen');
+  openSheetShell(`${sheetHead(title, !gate)}
+    ${me ? `<p class="hint lead">Vyplň jednou – tenhle telefon si údaje zapamatuje a v dalších skupinách je doplní sám. Uvidí je jen lidé ve skupině${priv ? ' a jsou šifrované' : ''}.</p>` : ''}
+    ${personFieldsHtml({ name: m?.name || pf.name || '', phone: v('phone'), email: v('email'), place: v('place'), iban: v('iban'),
+      car: m ? m.car : pf.car !== false, seats: m?.seats || pf.seats || 5 }, { me, priv, maps: mapsReady() })}
     <div class="sheet-acts">
-      ${me ? `<button class="btn soft" data-act="close-modal" type="button">Teď ne</button>`
+      ${me ? (gate ? '' : '<button class="btn soft" data-act="close-modal" type="button">Zavřít</button>')
         : m ? `<button class="btn danger" data-act="delete-member" data-id="${m.id}" type="button">Odebrat</button>` : `<button class="btn soft" data-act="close-modal" type="button">Zrušit</button>`}
       <button class="btn primary" data-act="save-member" data-id="${m ? m.id : ''}" ${me ? 'data-me="1"' : ''} type="button">${me && !m ? 'Přidat se' : 'Uložit'}</button>
     </div>
     ${me && m ? `<button class="link-btn center" data-act="me-change" type="button">Nejsem ${esc(m.name)} – vybrat jinak</button>` : ''}
-    ${me && Object.keys(pf).length ? `<button class="link-btn center muted" data-act="profile-forget" type="button">Zapomenout moje údaje v tomhle telefonu</button>` : ''}`, me ? 'me' : 'member');
+    ${me && !m && gate ? '<button class="link-btn center" data-act="me-change" type="button">← Zpět na seznam party</button>' : ''}
+    ${me && !gate && Object.keys(pf).length ? `<button class="link-btn center muted" data-act="profile-forget" type="button">Zapomenout moje údaje v tomhle telefonu</button>` : ''}`, me ? 'me' : 'member');
+  sheetLock = gate;
 }
 
-/** Right after joining through an invite: who are you? Big buttons, no hunting around the app. */
-function openWelcome({ change = false } = {}) {
+/** Your own details without any group yet (first open of the app): kept on this phone, copied into each group you join. */
+function openProfileSheet({ gate = false } = {}) {
+  const pf = readProfile();
+  openSheetShell(`${sheetHead(gate ? 'Kdo jsi? 👋' : 'Moje údaje', !gate)}
+    <p class="hint lead">${gate ? 'Než začneš, představ se. ' : ''}Tenhle telefon si údaje zapamatuje a do každé party, kam se přidáš, je doplní sám. Uvidí je jen lidé ve skupině a jsou šifrované.</p>
+    ${personFieldsHtml({ ...pf, car: pf.car !== false, seats: pf.seats || 5 }, { me: true, priv: true, maps: MAPY_ON })}
+    <div class="sheet-acts">
+      ${gate ? '' : '<button class="btn soft" data-act="close-modal" type="button">Zavřít</button>'}
+      <button class="btn primary" data-act="save-profile" type="button">${gate ? 'Pokračovat' : 'Uložit'}</button>
+    </div>`, 'me');
+  sheetLock = gate;
+}
+
+/** Who are you in this group? Big buttons, no hunting around the app. With `gate`, there is no way around it. */
+function openWelcome({ change = false, gate = false } = {}) {
   const ms = members(), pf = readProfile(), me = meId();
   const lc = s => String(s || '').toLocaleLowerCase('cs');
   const guess = !change && pf.name && ms.find(m => lc(m.name) === lc(pf.name));
-  openSheetShell(`${sheetHead(change ? 'Kdo jsi?' : 'Vítej v partě 👋')}
+  openSheetShell(`${sheetHead(change ? 'Kdo jsi?' : 'Vítej v partě 👋', !gate)}
     ${change ? '' : `<p class="welcome-sub"><b>${esc(settings().title)}</b> • ${ms.length} ${plural(ms.length, 'člen', 'členové', 'členů')}</p>`}
     ${guess ? `<button class="btn primary" style="margin-top:14px" data-act="set-me" data-id="${guess.id}" type="button">Jsem ${esc(guess.name)} – pokračovat</button>` : ''}
     <div class="sec">${guess ? 'Nebo vyber jiné jméno' : 'Kdo z nich jsi?'}</div>
     <div class="who-grid">${ms.map(m => `<button class="who-opt${m.id === me ? ' on' : ''}" data-act="set-me" data-id="${m.id}" type="button">${av(m)}<span>${esc(m.name)}</span></button>`).join('')}
       <button class="who-opt new" data-act="me-new" type="button">＋ Nejsem v seznamu – přidat se</button>
     </div>
-    <span class="hint">Pak doplníš telefon, adresu a účet. Kdo jsi, si pamatuje jen tenhle telefon.</span>
-    <div class="sheet-acts"><button class="btn soft" data-act="${change ? 'close-modal' : 'me-skip'}" type="button">${change ? 'Zavřít' : 'Teď ne'}</button></div>`, 'welcome');
+    <span class="hint">${profileOk(pf) ? 'Tvoje údaje se doplní z tohohle telefonu, jen je potvrdíš.' : 'Pak vyplníš telefon, e-mail a adresu.'} Kdo jsi, si pamatuje jen tenhle telefon.</span>
+    ${gate ? '' : '<div class="sheet-acts"><button class="btn soft" data-act="close-modal" type="button">Zavřít</button></div>'}`, 'welcome');
+  sheetLock = gate;
 }
 
 function openPresetSheet(id) {
@@ -1606,10 +1703,11 @@ const actions = {
   'new-group': () => { setGroupPicker(false); openSettingsSheet(true); },
   'demo': () => { createDemo(); tab = 'home'; render({ animate: true }); toast('Ukázková data – klidně cokoli zkoušej.'); },
   'create-group': () => {
-    const title = val('fTitle').trim(), me = val('fMe').trim();
+    const pf = readProfile(), asked = !!document.getElementById('fMe'); // the name is asked only when this phone doesn't know it
+    const title = val('fTitle').trim(), me = (asked ? val('fMe') : pf.name || '').trim();
     if (!title) return fieldError('fTitle', 'Zadej název skupiny.');
     if (!me) return fieldError('fMe', 'Zadej svoje jméno.');
-    const pf = readProfile(), myCar = checked('fMeCar');
+    const myCar = asked ? checked('fMeCar') : pf.car !== false;
     createGroup({ title, kind: val('fKind'), myName: me, myCar, profile: pf });
     saveProfile({ ...pf, name: me, car: myCar });
     closeSheet(); tab = 'group'; render({ animate: true });
@@ -1624,38 +1722,37 @@ const actions = {
   'add-member': () => openMemberSheet(null),
   'edit-member': t => openMemberSheet(t.dataset.id),
   'save-member': async t => {
-    const id = t.dataset.id, me = !!t.dataset.me, name = val('fName').trim();
-    if (!name) return fieldError('fName', 'Zadej jméno.');
-    const bad = (fid, hint, msg) => { const h = document.getElementById(hint); if (h) { h.className = 'hint err'; h.textContent = msg; } return fieldError(fid, msg); };
-    const priv = addrAllowed();
-    const ph = priv ? parsePhone(val('fPhone')) : { phone: '' };
-    if (ph.error) return bad('fPhone', 'phoneHint', ph.error);
-    const email = priv ? val('fEmail').trim() : '';
-    if (email && !EMAIL_RE.test(email)) return fieldError('fEmail', 'E-mail nevypadá správně.');
-    const acc = parseAccount(val('fIban'));
-    if (acc.error) return bad('fIban', 'ibanHint', acc.error);
-    const ms = members();
-    if (ms.some(m => m.id !== id && m.name.toLocaleLowerCase('cs') === name.toLocaleLowerCase('cs'))) return fieldError('fName', 'Takové jméno už ve skupině je – přidej třeba iniciálu.');
-    if (mapsReady() && !(await withBusy(t, () => resolvePlace('member')))) return toast('Adresu se nepodařilo najít – oprav ji, nebo ji smaž.');
+    const id = t.dataset.id, me = !!t.dataset.me;
+    const priv = addrAllowed(), maps = mapsReady(), ms = members();
+    const f = await readPersonForm(t, { me, priv, maps, others: ms.filter(m => m.id !== id).map(m => m.name) });
+    if (!f) return;
     const old = id ? ms.find(m => m.id === id) : null;
     const used = new Set(ms.map(m => m.color));
     const color = old?.color || PALETTE.find(c => !used.has(c)) || PALETTE[ms.length % PALETTE.length];
-    const car = checked('fCar'), seats = +val('fSeats') || old?.seats || 5;
-    const place = placeValue('member', old?.place);
+    const place = maps ? f.place : old?.place || null; // keep the stored address when the field wasn't shown
     const newId = id || rid();
-    const doc = { name, car, iban: acc.iban || '', color, order: old ? old.order : Date.now(), place, seats };
-    if (priv) { if (ph.phone) doc.phone = ph.phone; if (email) doc.email = email; }
+    const doc = { name: f.name, car: f.car, iban: f.iban, color, order: old ? old.order : Date.now(), place, seats: f.seats };
+    if (priv) { if (f.phone) doc.phone = f.phone; if (f.email) doc.email = f.email; }
     put('m:' + newId, doc);
     const wasQr = qrCtx;
     if (me) {
       setMe(newId);
       // remember on this phone for the next group; keep what this group doesn't hold (e.g. address in an unencrypted group)
       const pf = readProfile();
-      saveProfile({ ...pf, name, car, seats, iban: acc.iban || '', ...(priv ? { phone: ph.phone, email } : {}), ...(mapsReady() ? { place: place || null } : {}) });
+      saveProfile({ ...pf, name: f.name, car: f.car, seats: f.seats, iban: f.iban, ...(priv ? { phone: f.phone, email: f.email } : {}), ...(maps && !f.placeLater ? { place: f.place } : {}) });
     }
-    closeSheet(); render();
-    toast(me ? `👋 Ahoj, ${name}! Údaje jsou uložené.` : old ? '✓ Uloženo' : `✓ ${name} je ve skupině.`);
+    sheetLock = false; closeSheet(); render();
+    toast(me ? `👋 Ahoj, ${f.name}! ${f.placeLater ? 'Adresu teď Mapy.com neověří – doplníš ji příště.' : 'Údaje jsou uložené.'}` : old ? '✓ Uloženo' : `✓ ${f.name} je ve skupině.`);
     if (wasQr && old) { const p = plan().find(s => s.from === wasQr.from && s.to === wasQr.to); if (p) openQr(p); }
+  },
+  // your own details with no group around (first open): only this phone keeps them, groups get a copy when you join
+  'save-profile': async t => {
+    const f = await readPersonForm(t, { me: true, priv: true, maps: MAPY_ON });
+    if (!f) return;
+    const pf = readProfile();
+    saveProfile({ ...pf, name: f.name, phone: f.phone, email: f.email, car: f.car, seats: f.seats, iban: f.iban, ...(f.placeLater ? {} : { place: f.place }) });
+    sheetLock = false; closeSheet(); render();
+    toast(`👋 Ahoj, ${f.name}! ${f.placeLater ? 'Adresu teď Mapy.com neověří – doplníš ji příště.' : 'Údaje jsou uložené.'}`);
   },
   'delete-member': t => {
     const id = t.dataset.id;
@@ -1780,10 +1877,11 @@ const actions = {
     toast(`✓ ${M(s.from).name} má vyrovnáno (${kcFmt(s.kc)}).`, { label: 'Vrátit', run: () => { del(key); render(); } });
   },
   // picked yourself → straight to your details (prefilled from this phone); identity is kept even if you skip them
-  'set-me': t => { setMe(t.dataset.id); render(); openMemberSheet(t.dataset.id, { me: true }); },
+  'set-me': t => { const gate = sheetLock; setMe(t.dataset.id); render(); openMemberSheet(t.dataset.id, { me: true, gate }); },
   'me-skip': () => { const m = readMap(ME_SKIP); m[grp().id] = 1; writeMap(ME_SKIP, m); closeSheet(); render(); },
-  'me-new': () => openMemberSheet(null, { me: true }),
-  'me-change': () => openWelcome({ change: true }),
+  'me-new': () => openMemberSheet(null, { me: true, gate: sheetLock }),
+  'me-change': () => openWelcome({ change: true, gate: sheetLock }),
+  'profile-edit': () => openProfileSheet(),
   'pick-me': () => (meId() ? openMemberSheet(meId(), { me: true }) : openWelcome({ change: true })),
   'profile-forget': () => {
     if (!confirm('Zapomenout tvoje údaje v tomhle telefonu? Ve skupinách zůstanou, jen se už nebudou předvyplňovat.')) return;
@@ -1922,7 +2020,7 @@ wheelOnOpen();
 startTripWatch();
 addEventListener('hashchange', () => {
   if (!/^#(join|g)=/.test(location.hash)) return;
-  closeSheet(); handleJoinLink(); render({ animate: true }); scheduleSync(50); wheelOnOpen();
+  sheetLock = false; closeSheet(); handleJoinLink(); render({ animate: true }); scheduleSync(50); wheelOnOpen();
 });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wheelOnOpen(); });
 

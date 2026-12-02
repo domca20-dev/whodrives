@@ -303,6 +303,7 @@ function currentPos({ prompt = false } = {}) {
 
 /* ---------- Address field with autocomplete ---------- */
 const placeState = {}, placeOpts = {}, placeTimers = {}, placeResults = {}, placeQuery = {};
+let placeDown = false; // the last address lookup failed because Mapy.com didn't answer (not because it didn't know the place)
 function placeFieldHtml(fid, place, { label, hint = '', gps = false } = {}) {
   placeState[fid] = place ? { label: place.label, lat: place.lat, lon: place.lon } : null;
   placeOpts[fid] = { gps };
@@ -347,12 +348,13 @@ function pickPlace(fid, it) {
 async function resolvePlace(fid) {
   const el = document.querySelector(`[data-place="${fid}"]`);
   const q = el?.value.trim();
+  placeDown = false;
   if (placeState[fid] || !q) return true;
   clearTimeout(placeTimers[fid]);
   let it = placeQuery[fid] === q ? placeResults[fid]?.[0] : null;
   const box = document.getElementById('sg-' + fid);
   try { if (!it) it = await geocodePlace(q); }
-  catch (e) { if (box) box.innerHTML = `<span class="hint err">${esc(mapyErr(e))}</span>`; return false; }
+  catch (e) { placeDown = true; if (box) box.innerHTML = `<span class="hint err">${esc(mapyErr(e))}</span>`; return false; }
   if (!it) {
     if (box) box.innerHTML = '<span class="hint err">Tuhle adresu Mapy.com neznají – zkus ji napsat jinak, nebo vyber ze seznamu.</span>';
     el?.classList.add('bad');
