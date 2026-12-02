@@ -88,3 +88,7 @@ Jedno předplatné pro celou skupinu: zaplatí jeden, výhody mají všichni. Pl
 - souhlas se zahájením služby před uplynutím 14 dnů,
 - faktury,
 - DPH/OSS u prodeje do jiných zemí EU.
+
+## Licence
+
+Všechna práva vyhrazena, viz [LICENSE](LICENSE). Kód je veřejný jen k nahlédnutí. Kopírovat, upravovat nebo provozovat ho jde jen se svolením autora. Appku samotnou smí používat kdokoli.
