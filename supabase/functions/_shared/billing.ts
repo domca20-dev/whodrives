@@ -40,6 +40,7 @@ export const json = (req: Request, body: unknown, status = 200) =>
 
 /** Minimal Stripe REST client (form-encoded, no SDK). */
 export async function stripe(method: 'GET' | 'POST', path: string, params: Record<string, string | number | undefined> = {}) {
+  if (!env('STRIPE_SECRET_KEY')) throw new Error('STRIPE_SECRET_KEY is not set');
   const body = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') body.append(k, String(v));
   const url = `https://api.stripe.com/v1/${path}${method === 'GET' && [...body].length ? '?' + body : ''}`;

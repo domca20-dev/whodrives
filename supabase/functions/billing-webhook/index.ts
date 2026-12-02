@@ -7,12 +7,13 @@ const enc = new TextEncoder();
 const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
 
 async function verified(payload: string, header: string | null) {
-  if (!header) return false;
+  const secret = env('STRIPE_WEBHOOK_SECRET');
+  if (!header || !secret) return false; // fail closed until the secret is configured
   const parts = header.split(',').map(p => p.split('='));
   const t = parts.find(([k]) => k === 't')?.[1];
   const sigs = parts.filter(([k]) => k === 'v1').map(([, v]) => v);
   if (!t || !sigs.length || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;
-  const key = await crypto.subtle.importKey('raw', enc.encode(env('STRIPE_WEBHOOK_SECRET')), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = hex(await crypto.subtle.sign('HMAC', key, enc.encode(`${t}.${payload}`)));
   return sigs.some(s => sameText(s, mac));
 }
