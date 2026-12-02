@@ -1,5 +1,5 @@
 // Offline cache for the app shell. Bump VERSION on every deploy.
-const VERSION = 'wd-plus-v3.0.1';
+const VERSION = 'wd-plus-v3.1.0';
 // Plus shares the domain with the free app: touch only our own caches (prefix wd-plus-).
 const SHELL = ['./', 'index.html', 'styles.css', 'theme.js', 'config.js', 'qr.js', 'maps.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'logo.svg', 'icon-192.png', 'apple-touch-icon.png'];
 

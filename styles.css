@@ -469,6 +469,10 @@ select.inp { appearance: none; -webkit-appearance: none; background-image: linea
 .hint { display: block; font-size: .76rem; color: var(--muted); margin: 5px 2px 0; line-height: 1.35; }
 .hint.err { color: var(--neg); font-weight: 700; }
 .hint.ok { color: var(--pos); font-weight: 700; }
+/* a hint inside a labelled field is not a field label */
+.fld > span.hint { text-transform: none; letter-spacing: normal; font-weight: inherit; font-size: .76rem; color: var(--muted); margin: 5px 2px 0; }
+.fld > span.hint.err { color: var(--neg); font-weight: 700; }
+.fld > span.hint.ok { color: var(--pos); font-weight: 700; }
 .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .sheet-acts { display: flex; gap: 8px; margin-top: 18px; }
 .sheet-acts .btn { flex: 1; }
@@ -725,3 +729,32 @@ a.btn { display: block; text-align: center; text-decoration: none; }
 .rep-bar i.pos { background: var(--pos); }
 .rep-bar i.neg { background: var(--neg); }
 .report-card .plus-chip { font-size: .56rem; padding: 3px 6px 2px; }
+
+/* ---------- Welcome after joining + own profile ---------- */
+.welcome-sub { margin: 2px 2px 0; color: var(--muted); font-size: .9rem; }
+.welcome-sub b { color: var(--ink); }
+.hint.lead { font-size: .82rem; margin-top: 2px; }
+.who-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.who-opt { display: flex; align-items: center; gap: 10px; min-height: 58px; padding: 10px 12px; border-radius: 14px; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; font-weight: 800; font-size: .95rem; text-align: left; cursor: pointer; min-width: 0; }
+.who-opt span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-opt .av { flex: none; }
+.who-opt:hover { border-color: var(--line-strong); }
+.who-opt.on { border-color: var(--accent); background: var(--brand-soft); }
+.who-opt.new { grid-column: 1 / -1; justify-content: center; border-style: dashed; color: var(--brand); font-size: .9rem; }
+.link-btn.center { display: block; margin: 14px auto 0; }
+.link-btn.muted { color: var(--muted); font-weight: 600; margin-top: 4px; }
+
+/* ---------- Sending trip times person by person ---------- */
+.send-panel { margin-top: 10px; }
+.send-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.send-row { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+.send-row .main { flex: 1; min-width: 0; }
+.send-row .main b { display: block; font-size: .95rem; }
+.send-row .main small { display: block; color: var(--muted); font-size: .76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.send-acts { display: flex; gap: 6px; flex: none; align-items: center; }
+.send-acts .btn { width: auto; box-shadow: none; text-decoration: none; text-align: center; white-space: nowrap; }
+.send-acts .btn.sm { padding: 8px 10px 7px; }
+.send-acts .inp { width: 118px; padding: 8px 10px; font-size: .9rem; }
+.send-acts .muted { color: var(--muted); font-size: .76rem; }
+.send-row.sent { border-color: var(--pos); }
+.send-row.sent .main b::after { content: " ✓ odesláno"; color: var(--pos); font-size: .74rem; font-weight: 800; }

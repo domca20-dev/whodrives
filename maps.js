@@ -158,16 +158,92 @@ function tripShareText(t) {
   return `${head}\n${lines.join('\n')}`;
 }
 const shareFooter = ret => (ret ? '(WhoDrives)' : 'Kdo nemůže, napište. (WhoDrives)');
+
+/* ---------- Sending the times: one tap per person, straight to their number ----------
+   A web app can't send an SMS by itself; the link opens Messages/WhatsApp with the number
+   and that person's own text filled in, so it's just "send". */
+let sendTrips = null, sendSent = new Set();
+const smsHref = (phone, text) => `sms:${phone}?&body=${encodeURIComponent(text)}`; // "?&body" works on iOS and Android
+const waHref = (phone, text) => `https://wa.me/${phone.replace(/^\+/, '')}?text=${encodeURIComponent(text)}`;
+const tripOf = (trips, id) => trips.find(t => t.driver === id || t.riders.includes(id)) || trips[0];
+
+/** Everyone in the car(s) except whoever is holding this phone; driver first, then in pickup order. */
+function sendPeople(trips) {
+  const me = meId(), seen = new Set(), out = [];
+  for (const t of trips) {
+    for (const id of [t.driver, ...t.stops.map(s => s.id), ...t.riders]) {
+      if (id === me || seen.has(id)) continue;
+      seen.add(id);
+      out.push({ id, t, stop: t.stops.find(s => s.id === id) });
+    }
+  }
+  return out;
+}
+
+/** The message for one person: their own time on top, then the whole plan. */
+function personalText(trips, id) {
+  const t = tripOf(trips, id), d = M(t.driver), byMe = t.driver === meId();
+  const s = t.stops.find(x => x.id === id), at = s ? t.dep + s.eta * 60e3 : t.dep;
+  const where = M(id).place?.label ? ` – ${shortLabel(M(id).place.label)}` : '';
+  let first;
+  if (id === t.driver) first = `🚗 Řídíš ty. Časy pro partu:`;
+  else if (s && t.ret) first = `🏠 ${byMe ? 'Odvezu tě' : `${d.name} tě odveze`} domů, u tebe ${dayWord(at)}kolem ${hm(at)}.`;
+  else if (s) first = `🕔 ${byMe ? 'Vyzvednu tě' : `${d.name} tě vyzvedne`} ${whenText(at)}${where}.`;
+  else if (t.ret) first = `🏠 Rozvoz domů ${whenText(t.dep)}, vystoupíš u řidiče.`;
+  else first = `🕔 Sraz ${byMe ? 'u mě' : 'u řidiče'} ${whenText(t.dep)}.`;
+  return `${first}\n\n${tripShareText(t)}\n${shareFooter(t.ret)}`;
+}
+
+function sendPanelHtml(trips) {
+  const people = sendPeople(trips), priv = addrAllowed();
+  if (!people.length) return '<p class="hint">V autě nikdo další není.</p>';
+  const rows = people.map(({ id, t, stop }) => {
+    const m = M(id), text = personalText(trips, id);
+    const sub = id === t.driver ? '🚗 řídí'
+      : stop ? `${t.ret ? 'u sebe' : 'nástup'} ${hm(t.dep + stop.eta * 60e3)}${m.place?.label ? ` • ${esc(shortLabel(m.place.label))}` : ''}`
+      : (t.ret ? 'vystoupí u řidiče' : 'nástup u řidiče');
+    const acts = m.phone
+      ? `<a class="btn sm primary" href="${esc(smsHref(m.phone, text))}" data-act="send-mark" data-id="${id}">SMS</a>
+         <a class="btn sm soft" href="${esc(waHref(m.phone, text))}" target="_blank" rel="noopener noreferrer" data-act="send-mark" data-id="${id}">WhatsApp</a>`
+      : priv ? `<button class="btn sm outline" data-act="send-addphone" data-id="${id}" type="button">＋ Číslo</button>` : '<small class="muted">bez čísla</small>';
+    return `<div class="send-row${sendSent.has(id) ? ' sent' : ''}">${av(m)}
+      <div class="main"><b>${esc(m.name)}</b><small>${sub}</small></div>
+      <div class="send-acts" id="sa-${id}">${acts}</div></div>`;
+  }).join('');
+  const missing = people.filter(p => !M(p.id).phone).length;
+  return `<div class="send-panel">
+    <p class="hint">Klepni u člověka na <b>SMS</b> nebo <b>WhatsApp</b> – otevře se zpráva rovnou na jeho číslo i s jeho časem. Stačí odeslat.</p>
+    <div class="send-list">${rows}</div>
+    ${missing && priv ? `<span class="hint">Číslo, které doplníš, si appka zapamatuje pro celou partu.</span>` : ''}
+    <button class="btn outline block" style="margin-top:10px" data-act="send-all" type="button">📣 Poslat všem najednou (skupinový chat)</button>
+  </div>`;
+}
+
+const tpTrips = () => [{ ...buildTrip({ planned: isFuture(tpDep()) }), dep: tpDep() }, buildTrip2()].filter(Boolean);
+function refreshSend() {
+  if (sheetKind === 'trip' && tp) return renderTripSheet();
+  const box = document.getElementById('sendBox');
+  if (box && sendTrips) box.innerHTML = sendPanelHtml(sendTrips);
+}
+
 async function shareTrip(...trips) {
   trips = trips.filter(Boolean);
+  if (!trips.length) return;
+  if (sheetKind === 'trip' && tp) { tp.send = true; sendSent = new Set(); renderTripSheet(); return; } // keep the planner open
+  sendTrips = trips; sendSent = new Set();
+  openSheetShell(`${sheetHead('Poslat časy jízdy')}<div id="sendBox">${sendPanelHtml(trips)}</div>
+    <div class="sheet-acts"><button class="btn soft" data-act="close-modal" type="button">Hotovo</button></div>`, 'send');
+}
+
+/** Everyone at once (group chat): the system share sheet, or copy where there is none. */
+async function shareAll(trips) {
   if (!trips.length) return;
   const text = trips.map(tripShareText).join('\n\n') + '\n' + shareFooter(trips[0].ret);
   if (navigator.share) {
     try { await navigator.share({ title: 'Jízda', text }); return; }
     catch (e) { if (e.name === 'AbortError') return; }
   }
-  if (sheetKind === 'trip') { copy(text); return; } // keep the planner open; just copy
-  openShareSheet('Poslat partě časy', text);
+  copy(text);
 }
 
 /* ---------- Navigation app links ---------- */
@@ -493,6 +569,8 @@ function renderTripSheet() {
   const over = cars().some(overCap);
   const ready = tp.res && !tp.busy && !tp.err && (tp.riders.length >= 2 || tp.car2) && !needTime && !over && (!tp.car2 || tp.res2);
   const n = tp.riders.length - 1 + (tp.car2 ? tp.car2.riders.length : 0);
+  const sendBlock = `<button class="btn outline block" style="margin-top:8px" data-act="tp-share" type="button" aria-expanded="${!!tp.send}">📣 ${tp.send ? 'Skrýt posílání časů' : 'Poslat partě časy'}</button>
+    ${tp.send && ready ? sendPanelHtml(tpTrips()) : ''}`;
   const placeBlock = `
     ${prs.length ? `<div class="presets" role="group" aria-label="Oblíbená místa">${prs.map(p => `
       <button class="${tp.dest?.preset === p.id ? 'on' : ''}" data-tp="dest" data-id="${p.id}" type="button">${esc(p.label)}<small>${esc(shortLabel(p.place.label))}</small></button>`).join('')}
@@ -558,10 +636,10 @@ function renderTripSheet() {
   ${ready
     ? (isFuture(tpDep())
       ? `<button class="btn primary" style="margin-top:16px" data-act="plan-trip" type="button">📌 Naplánovat na ${esc(dayWord(tpDep()))}${hm(tpDep())}</button>
-         <button class="btn outline block" style="margin-top:8px" data-act="tp-share" type="button">📣 Poslat partě časy</button>
+         ${sendBlock}
          <span class="hint">Jízda se uloží celé partě. Až budete vyrážet, klepni v liště na „Vyrazit“.</span>`
       : `<a class="btn primary block" style="margin-top:16px" data-act="start-trip" href="${esc(navUrl(buildTrip()))}" target="_blank" rel="noopener noreferrer">▶ ${back ? 'Rozvézt' : 'Vyrazit'} · ${NAV_NAMES[tp.nav]}</a>
-         <button class="btn outline block" style="margin-top:8px" data-act="tp-share" type="button">📣 Poslat partě časy</button>
+         ${sendBlock}
          ${geoPerm === 'granted' ? `<span class="hint ok">📍 ${back ? 'Doma' : 'Po příjezdu'} stačí otevřít appku – jízda se ukončí sama.</span>`
            : '<button class="link-btn" data-act="geo-allow" type="button">📍 Povolit polohu, ať se jízda v cíli ukončí sama</button>'}`)
       + (tp.car2 ? `<span class="hint">🚗 Druhé auto se uloží jako naplánovaná jízda – ${esc(M(tp.car2.driver).name)} ji spustí v liště.</span>` : '')
@@ -800,7 +878,30 @@ const mapActions = {
     setTimeout(() => { closeSheet(); tab = 'home'; render(); toast('🚗 Šťastnou cestu! V cíli otevři appku a jízda se zapíše sama.'); }, 80);
   },
   'trip-nav': () => {},
-  'tp-share': () => { if (tp?.res) shareTrip({ ...buildTrip({ planned: isFuture(tpDep()) }), dep: tpDep() }, buildTrip2()); },
+  'tp-share': () => {
+    if (!tp?.res) return;
+    tp.send = !tp.send; sendSent = new Set();
+    renderTripSheet();
+    if (tp.send) requestAnimationFrame(() => document.querySelector('#sheet .send-panel')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+  },
+  'send-mark': t => { sendSent.add(t.dataset.id); t.closest('.send-row')?.classList.add('sent'); }, // the link itself opens the message
+  'send-addphone': t => {
+    const box = document.getElementById('sa-' + t.dataset.id);
+    if (!box) return;
+    box.innerHTML = `<input class="inp sm" id="sp-${t.dataset.id}" type="tel" inputmode="tel" autocomplete="off" maxlength="20" placeholder="777 123 456" aria-label="Telefon pro ${esc(M(t.dataset.id).name)}">
+      <button class="btn sm primary" data-act="send-savephone" data-id="${t.dataset.id}" type="button">Uložit</button>`;
+    document.getElementById('sp-' + t.dataset.id).focus();
+  },
+  'send-savephone': t => {
+    const id = t.dataset.id, el = document.getElementById('sp-' + id), doc = grp().docs['m:' + id]?.d;
+    if (!el || !doc || !addrAllowed()) return;
+    const ph = parsePhone(el.value);
+    if (ph.error || !ph.phone) { el.classList.add('bad'); el.focus(); return toast(ph.error || 'Zadej číslo.'); }
+    put('m:' + id, { ...doc, phone: ph.phone });
+    refreshSend();
+    toast(`📞 Uloženo: ${doc.name} – ${phoneLocal(ph.phone)}`);
+  },
+  'send-all': () => shareAll(sheetKind === 'trip' && tp ? tpTrips() : sendTrips || []),
   'tp-split': () => tp && splitCars(),
   'tp-unsplit': () => tp && unsplitCars(),
   'ret-plan': () => { const r = pendingReturn(); if (r) openTripSheet({ dir: 'back', driver: r.driver, riders: r.riders, dest: { ...r.dest, preset: null } }); },
