@@ -37,7 +37,7 @@ Kdo dnes řídí? Férové střídání aut v partě podle ujetých kilometrů. 
 
 ## Verze
 - **`main` / `classic`** – bezplatná verze, která běží na GitHub Pages. Stav před předplatným je i v tagu `classic-2.6.1`.
-- **`plus`** – vývoj verze s předplatným WhoDrives Plus. Na web se zatím nenasazuje.
+- **`plus`** – verze s předplatným WhoDrives Plus. Běží na https://domca20-dev.github.io/whodrives-plus/ (repozitář `whodrives-plus`), s vlastním projektem Supabase a odděleným úložištěm v prohlížeči (`whodrives-plus.*`), takže se s bezplatnou verzí na stejné doméně nepletou. Dokud není napojený Stripe, je v `config.js` `plus.checkout: false` a nabídka ukazuje „spouštíme brzy“.
 
 ## WhoDrives Plus (větev `plus`)
 Jedno předplatné pro celou skupinu: zaplatí jeden, výhody mají všichni. Platí se na stránce Stripe Checkout, předplatné se spravuje v zákaznickém portálu Stripe.

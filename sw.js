@@ -1,12 +1,13 @@
 // Offline cache for the app shell. Bump VERSION on every deploy.
-const VERSION = 'wd-plus-v3.0.0';
+const VERSION = 'wd-plus-v3.0.1';
+// Plus shares the domain with the free app: touch only our own caches (prefix wd-plus-).
 const SHELL = ['./', 'index.html', 'styles.css', 'theme.js', 'config.js', 'qr.js', 'maps.js', 'app.js', 'manifest.webmanifest', 'icon.svg', 'logo.svg', 'icon-192.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('wd-plus-') && k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 // Same-origin GET: network first (fresh code), cache as fallback when offline.
 // Everything else (Supabase API, fonts) goes straight to the network.

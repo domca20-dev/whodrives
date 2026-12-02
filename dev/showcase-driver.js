@@ -3,7 +3,9 @@
 window.__show = {
   /** Fresh shared group from the built-in demo data, with Plus switched on through the simulated Stripe. */
   async setup() {
-    localStorage.clear();
+    // never on the real site: this wipes the app's local data
+    if (!/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) throw new Error('showcase runs only locally');
+    Object.keys(localStorage).filter(k => k.startsWith('whodrives-plus.')).forEach(k => localStorage.removeItem(k));
     store.groups = {}; store.current = null;
     wheelArmed = false;
     createDemo();

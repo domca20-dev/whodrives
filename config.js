@@ -8,5 +8,6 @@ window.WHODRIVES_CONFIG = {
   mapyKey: 'fCk5gP7bI9Nxa26meNj5jckeLluWgVxzKT7wNJEJyWc',
   // WhoDrives Plus – předplatné pro skupinu. Ceny jsou jen pro zobrazení, účtují se ceny nastavené ve Stripe.
   // portalLogin = volitelný odkaz Stripe „Customer portal login“ (správa předplatného přes e-mail).
-  plus: { yearly: 349, monthly: 49, trialDays: 30, portalLogin: '' }
+  // checkout: false = Stripe ještě není napojený, nabídka ukáže „spouštíme brzy“ místo platby.
+  plus: { yearly: 349, monthly: 49, trialDays: 30, portalLogin: '', checkout: false }
 };

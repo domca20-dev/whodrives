@@ -11,7 +11,7 @@
 const CONF = window.WHODRIVES_CONFIG || {};
 const SYNC_ON = !!(CONF.supabaseUrl && CONF.supabaseKey);
 const MAPY_ON = !!CONF.mapyKey;
-const STORE_KEY = 'whodrives.v3';
+const STORE_KEY = 'whodrives-plus.v3';
 const BONUS = { night: 1.2, sober: 1.5 };
 const DEFAULT_RATES = { fuel: 2.6, amort: 1.4 };
 const PALETTE = ['#1D5FA8', '#C4332C', '#2F7D4E', '#D97706', '#6B4FA0', '#BE185D', '#047857', '#7C3AED', '#0E7490', '#9A3412', '#4D7C0F', '#475569'];
@@ -199,7 +199,7 @@ const offToday = () => new Set(docsOf(grp(), `off:${ymd()}:`).filter(x => x.on).
 const committed = () => new Set(docsOf(grp(), 'c:').filter(x => x.on).map(x => x.id));
 
 /* ---------- Who is holding this phone (stored only on this device) ---------- */
-const ME_KEY = 'whodrives.me', ME_SKIP = 'whodrives.meSkip';
+const ME_KEY = 'whodrives-plus.me', ME_SKIP = 'whodrives-plus.meSkip';
 const readMap = k => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch (e) { return {}; } };
 const writeMap = (k, m) => { try { localStorage.setItem(k, JSON.stringify(m)); } catch (e) {} };
 function meId(g = grp()) {
@@ -912,7 +912,7 @@ function closeSheet() {
 /* ---------- Wheel of fortune (tie in km) ----------
    Shown once per phone for each new tie (day + who is tied) when the app is opened,
    brought back to the foreground or the group is switched. The hero can replay it. */
-const WHEEL_KEY = 'whodrives.wheel';
+const WHEEL_KEY = 'whodrives-plus.wheel';
 const wheelSeen = (p, g = grp()) => !!p.sig && readMap(WHEEL_KEY)[g.id] === p.sig;
 function markWheelSeen(p, g = grp()) { const m = readMap(WHEEL_KEY); m[g.id] = p.sig; writeMap(WHEEL_KEY, m); }
 let wheel = null, wheelArmed = false;
@@ -1008,7 +1008,7 @@ function closeWheel(silent) {
    ===================================================================== */
 const PLUS = CONF.plus || null;
 const PLUS_ON = SYNC_ON && !!PLUS;
-const MANAGE_KEY = 'whodrives.manage'; // per phone: proves "I paid", so only the payer opens the payer's portal
+const MANAGE_KEY = 'whodrives-plus.manage'; // per phone: proves "I paid", so only the payer opens the payer's portal
 const isPlus = (g = grp()) => !!g && (g.planUntil || 0) > Date.now();
 const canManage = (g = grp()) => !!readMap(MANAGE_KEY)[g.id];
 const trialOk = (g = grp()) => PLUS.trialDays > 0 && !g.planUntil;
@@ -1066,9 +1066,11 @@ function plusSheetHtml() {
     cta = `<div class="plan-pick" role="radiogroup" aria-label="Délka předplatného">${plans.map(([k, t, price, sub, badge]) => `
       <button class="plan${plusPick === k ? ' on' : ''}" data-act="plus-plan" data-plan="${k}" role="radio" aria-checked="${plusPick === k}" type="button">
         ${badge ? `<span class="save">${badge}</span>` : ''}<b>${t}</b><span class="price">${price} Kč</span><small>${sub}</small></button>`).join('')}</div>
+      ${PLUS.checkout === false ? `<button class="btn primary" type="button" disabled>Předplatné spouštíme brzy</button>
+      <p class="fine">Platby ještě nejsou zapnuté. Ceny výše platí od spuštění, zkušební měsíc bude zdarma.</p>` : `
       <button class="btn primary" data-act="plus-buy" type="button">${trialOk(g) ? `Vyzkoušet ${PLUS.trialDays} dní zdarma` : 'Pokračovat k platbě'}</button>
       <p class="fine">🔒 Platí se na zabezpečené stránce Stripe. Appka údaje o kartě nevidí a do Stripe nejde nic z obsahu skupiny.
-        ${trialOk(g) ? `Po zkušební době ${plusPick === 'year' ? `${pr.y} Kč ročně` : `${pr.m} Kč měsíčně`}, zrušit` : 'Zrušit'} můžeš kdykoli.</p>`;
+        ${trialOk(g) ? `Po zkušební době ${plusPick === 'year' ? `${pr.y} Kč ročně` : `${pr.m} Kč měsíčně`}, zrušit` : 'Zrušit'} můžeš kdykoli.</p>`}`;
   }
   return `${plusHero('WhoDrives Plus', 'Pro celou partu. Platí jeden, výhody mají všichni ve skupině.')}
     ${plusFeatsHtml()}
@@ -1494,7 +1496,7 @@ function setGroupPicker(show) {
 }
 function setTheme(dark) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-  try { localStorage.setItem('whodrives.theme', dark ? 'dark' : 'light'); } catch (e) {}
+  try { localStorage.setItem('whodrives-plus.theme', dark ? 'dark' : 'light'); } catch (e) {}
   renderHeader();
 }
 function goTab(t) {
@@ -1799,7 +1801,7 @@ document.addEventListener('keydown', e => {
 });
 $('#scrim').addEventListener('click', closeSheet);
 matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', ev => {
-  try { if (localStorage.getItem('whodrives.theme')) return; } catch (e) {}
+  try { if (localStorage.getItem('whodrives-plus.theme')) return; } catch (e) {}
   document.documentElement.dataset.theme = ev.matches ? 'dark' : 'light'; renderHeader();
 });
 
@@ -1822,8 +1824,6 @@ function handleJoinLink() {
   tab = 'home';
 }
 
-// drop leftovers from the old single-file version
-try { localStorage.removeItem('whodrives.state.v2'); } catch (e) {}
 if (store.current && !store.groups[store.current]) store.current = Object.keys(store.groups)[0] || null;
 handleJoinLink();
 handlePlusReturn();

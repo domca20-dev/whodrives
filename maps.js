@@ -211,7 +211,7 @@ try {
     .then(s => { geoPerm = s.state; s.onchange = () => { geoPerm = s.state; }; })
     .catch(() => {});
 } catch (e) {}
-const geoOkBefore = () => { try { return localStorage.getItem('whodrives.geo') === '1'; } catch (e) { return false; } };
+const geoOkBefore = () => { try { return localStorage.getItem('whodrives-plus.geo') === '1'; } catch (e) { return false; } };
 function currentPos({ prompt = false } = {}) {
   return new Promise(resolve => {
     if (!navigator.geolocation) return resolve(null);
@@ -219,7 +219,7 @@ function currentPos({ prompt = false } = {}) {
     if (!prompt && !silentOk) return resolve(null);
     navigator.geolocation.getCurrentPosition(p => {
       geoPerm = 'granted';
-      try { localStorage.setItem('whodrives.geo', '1'); } catch (e) {}
+      try { localStorage.setItem('whodrives-plus.geo', '1'); } catch (e) {}
       resolve({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy });
     }, () => resolve(null), { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
   });
@@ -304,7 +304,7 @@ const placeValue = (fid, fallback) => (mapsReady() ? placeState[fid] || null : f
    dir 'back': event place / GPS → drop-offs → driver's home ("rozvoz")
    Optional second car (tp.car2) when everybody doesn't fit into one. */
 let tp = null, tpTimer = null, tpSeq = 0;
-const navPref = () => { try { const v = localStorage.getItem('whodrives.nav'); return NAVS.includes(v) ? v : 'mapy'; } catch (e) { return 'mapy'; } };
+const navPref = () => { try { const v = localStorage.getItem('whodrives-plus.nav'); return NAVS.includes(v) ? v : 'mapy'; } catch (e) { return 'mapy'; } };
 const shortLabel = s => String(s || '').split(',')[0];
 const seatsOf = id => M(id).seats || 5;
 /** Departure time chosen in the planner (ms). */
@@ -633,14 +633,14 @@ function tripClick(t) {
   }
   if (k === 'nav') {
     tp.nav = t.dataset.v;
-    try { localStorage.setItem('whodrives.nav', tp.nav); } catch (e) {}
+    try { localStorage.setItem('whodrives-plus.nav', tp.nav); } catch (e) {}
     return renderTripSheet();
   }
   planSoon();
 }
 
 /* ---------- "Drive everybody home?" card after a trip ---------- */
-const RET_KEY = 'whodrives.ret';
+const RET_KEY = 'whodrives-plus.ret';
 function rememberReturn(doc) {
   if (doc.ret) return;
   try { localStorage.setItem(RET_KEY, JSON.stringify({ g: grp().id, driver: doc.driver, riders: doc.riders, dest: { label: doc.label, lat: doc.end.lat, lon: doc.end.lon }, ts: Date.now() })); } catch (e) {}
@@ -664,7 +664,7 @@ function returnCardHtml() {
 }
 
 /* ---------- Trips in progress ---------- */
-const MY_TRIPS = 'whodrives.mytrips';
+const MY_TRIPS = 'whodrives-plus.mytrips';
 const myTrips = () => { try { return new Set(JSON.parse(localStorage.getItem(MY_TRIPS)) || []); } catch (e) { return new Set(); } };
 function rememberTrip(id, on) {
   const s = myTrips();
