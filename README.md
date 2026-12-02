@@ -54,6 +54,9 @@ Jedno předplatné pro celou skupinu: zaplatí jeden, výhody mají všichni. Pl
    - Založ produkt „WhoDrives Plus“ se dvěma opakovanými cenami (např. 49 Kč měsíčně a 349 Kč ročně) a zkopíruj jejich ID (`price_…`).
    - V Settings → Billing → Customer portal povol zrušení a změnu tarifu a ulož.
 3. **Serverové funkce**: `supabase functions deploy billing-checkout billing-portal billing-webhook`. Nastavení `verify_jwt = false` je v `supabase/config.toml`.
+   - Bez CLI jde nasadit i přes editor v dashboardu (Edge Functions → Deploy a new function → Via Editor).
+   - Jednosouborovou verzi funkce vypíše `node dev/bundle-function.mjs <název>`.
+   - V nastavení každé funkce pak vypni „Verify JWT with legacy secret“.
 4. **Webhook**: ve Stripe v Developers → Webhooks přidej endpoint `https://<projekt>.supabase.co/functions/v1/billing-webhook`. Zvol události:
    - `checkout.session.completed`
    - `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`
