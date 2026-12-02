@@ -154,7 +154,8 @@ function cleanDoc(key, d) {
         driver: d.driver, riders: cleanRiders(d.riders, d.driver), start: cleanPlace(d.start), stops, end,
         km: Math.round(n(d.km, 0, 5000, 0) * 10) / 10, mins: Math.round(n(d.mins, 0, 6000, 0) * 10) / 10, back: !!d.back,
         label: str(d.label, 40) || 'Jízda', night: !!d.night, sober: !!d.sober,
-        nav: NAVS.includes(d.nav) ? d.nav : 'mapy', legs: !!d.legs, leg: Math.round(n(d.leg, 0, 20, 0)), ts: ts(d.ts)
+        nav: NAVS.includes(d.nav) ? d.nav : 'mapy', legs: !!d.legs, leg: Math.round(n(d.leg, 0, 20, 0)),
+        legAt: Math.round(n(d.legAt, 0, 4102444800000, 0)), ts: ts(d.ts)
       };
     }
     case 'p': {

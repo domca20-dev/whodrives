@@ -633,7 +633,9 @@ function renderTripSheet() {
   <div class="seg" role="radiogroup" aria-label="Navigace">${NAVS.map(k => `
     <button class="${tp.nav === k ? 'on' : ''}" data-tp="nav" data-v="${k}" type="button" role="radio" aria-checked="${tp.nav === k}">${NAV_NAMES[k]}</button>`).join('')}
   </div>
-  ${tp.res && needsLegs(tp.nav, tp.res.order.length) ? `<span class="hint">${tp.nav === 'waze' ? 'Waze neumí víc zastávek najednou' : 'Google Maps v mobilu zvládne jen 3 zastávky'} – povedu tě po úsecích, další zastávku spustíš z appky.</span>` : ''}
+  ${tp.res && tp.res.order.length && needsLegs(tp.nav, tp.res.order.length) ? `<span class="hint">${tp.nav === 'waze'
+    ? 'Waze si zastávky z odkazu nevezme (a v appce jde přidat jen jedna). Povedu tě proto po zastávkách'
+    : 'Google Maps v mobilu zvládnou jen 3 zastávky. Povedu tě proto po zastávkách'}: po každé zastávce se přepni zpátky do WhoDrives a jedním klepnutím jedeš dál.${tp.nav === 'waze' ? ' Všechny zastávky v jedné navigaci zvládne Mapy.com.' : ''}</span>` : ''}
   ${canLoc ? `<div class="tog" style="margin-top:10px"><div id="lblLoc"><b>📍 Ukázat partě, kde jsem</b><small>Během jízdy uvidí tvoji polohu a kdy u nich budeš. Jen dokud máš WhoDrives otevřené.</small></div>
     <button class="sw2" data-tp="loc" role="switch" aria-checked="${locPref()}" aria-labelledby="lblLoc" type="button"></button></div>` : ''}
 
@@ -789,6 +791,12 @@ function tripBarsHtml() {
     const sub = t.legs && pickLeft
       ? `Další zastávka: <b>${esc(next.name)}</b>${mine}`
       : `${summary} · ${t.ret ? 'doma' : 'v cíli'} kolem ${hm(t.dep + t.mins * 60e3)}${mine}`;
+    // stop by stop: on the phone that drives, one tap marks the stop and opens the navigation to the next one
+    const done = t.ret ? 'Vysazeno' : 'Vyzvednuto';
+    const nextBtn = !(t.legs && pickLeft) ? ''
+      : myTrips().has(t.id)
+        ? `<a class="btn sm glass" href="${esc(navUrl({ ...t, leg: t.leg + 1 }))}" target="_blank" rel="noopener noreferrer" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}">✓ ${done} – jet dál</a>`
+        : `<button class="btn sm glass" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}" type="button">✓ ${done}: ${esc(next.name)}</button>`;
     return `<section class="trip-bar" aria-label="Probíhající jízda">
       <div class="tb-top"><span class="tb-lbl">${old ? '⏰ Jízda pořád běží' : t.ret ? '🏠 Rozvoz probíhá' : '🚗 Jízda probíhá'}</span><small>${esc(dateLabel(t.ts))}</small></div>
       <b class="tb-title">${esc(d.name)}${youTag(t.driver)} → ${esc(t.label)}</b>
@@ -796,7 +804,7 @@ function tripBarsHtml() {
       ${live}
       <div class="tb-acts">
         ${where || navLink('accent', 'Navigovat', 'trip-nav')}
-        ${t.legs && pickLeft ? `<button class="btn sm glass" data-act="trip-next" data-id="${t.id}" type="button">✓ Vyzvednuto: ${esc(next.name)}</button>` : ''}
+        ${nextBtn}
         <button class="btn sm light" data-act="trip-done" data-id="${t.id}" type="button">🏁 ${t.ret ? 'Hotovo' : 'Dojeli jsme'}</button>
         ${share}${cancel}
       </div>
@@ -824,31 +832,97 @@ function finishTrip(id, auto) {
   });
 }
 
+/* ---------- Stop by stop (Waze, or Google Maps with more than 3 stops) ----------
+   Waze takes no stops in a link, so its navigation ends at each pickup. When the driver
+   switches back to WhoDrives, the next stop is one tap away: a sheet with a big button
+   that opens the navigation to it (and marks the stop as done if GPS couldn't tell). */
+const legSince = t => t.legAt || t.ts;
+function advanceLeg(id, by = 1, from = null) {
+  const doc = grp()?.docs['t:' + id]?.d;
+  if (!doc || (from !== null && doc.leg !== from)) return null; // a stale button or a double tap: nothing to do
+  const leg = Math.max(0, Math.min(doc.leg + by, doc.stops.length));
+  if (leg === doc.leg) return null;
+  const next = { ...doc, leg, legAt: Date.now() };
+  put('t:' + id, next);
+  return next;
+}
+function legTarget(t, i) {
+  return i < t.stops.length
+    ? { name: M(t.stops[i].id).name, at: t.dep + t.stops[i].eta * 60e3, stop: true }
+    : { name: t.label, at: t.dep + t.mins * 60e3, stop: false };
+}
+function openNextStop(id, arrived) {
+  const t = activeTrips().find(x => x.id === id);
+  if (!t || !t.legs) return;
+  render();
+  const app = NAV_NAMES[t.nav], done = t.ret ? 'Vysazeno' : 'Vyzvednuto';
+  const nav = (trip, cls, act, label) => `<a class="btn ${cls} block" href="${esc(navUrl(trip))}" target="_blank" rel="noopener noreferrer" data-act="${act}" data-id="${t.id}" data-leg="${t.leg}">${label}</a>`;
+  const line = n => `<p class="hint lead">${n.stop ? 'Další zastávka' : t.ret ? 'Teď už jen domů' : 'Teď už jen do cíle'}: <b>${esc(n.name)}</b>${n.at > Date.now() ? ` · podle plánu ${hm(n.at)}` : ''}</p>`;
+  if (arrived) { // GPS saw us at the stop and the leg has already moved on
+    const prev = M(t.stops[t.leg - 1].id).name;
+    openSheetShell(`${sheetHead(`✓ ${done}: ${prev}`)}
+      ${line(legTarget(t, t.leg))}
+      <div class="next-acts">
+        ${nav(t, 'primary', 'next-go', `▶ Navigovat dál · ${app}`)}
+        <button class="link-btn center muted" data-act="leg-undo" data-id="${t.id}" type="button">Ještě ne – vrátit zpět</button>
+      </div>`, 'next');
+    return;
+  }
+  const cur = M(t.stops[t.leg].id).name;
+  openSheetShell(`${sheetHead(t.ret ? `Je ${cur} doma?` : `Je ${cur} v autě?`)}
+    ${line(legTarget(t, t.leg + 1))}
+    <div class="next-acts">
+      ${nav({ ...t, leg: t.leg + 1 }, 'primary', 'trip-next', `✓ Ano – navigovat dál · ${app}`)}
+      ${nav(t, 'outline', 'next-go', 'Ještě ne – zpátky do navigace')}
+    </div>`, 'next');
+}
+
 let arrivalBusy = false;
-async function checkArrival() {
+const AWAY_KEY = 'whodrives-plus.away';
+async function checkArrival(away = 0) {
   if (arrivalBusy || document.visibilityState !== 'visible') return;
   const mine = myTrips();
   if (!activeTrips().some(t => mine.has(t.id) && !t.planned)) return; // only the phone that started the trip decides
   arrivalBusy = true;
   try {
     const pos = await currentPos();
-    if (!pos) return;
     for (const t of activeTrips()) {
-      if (!mine.has(t.id) || t.planned || Date.now() - t.ts < 3 * 60e3) continue;
-      if (haversine(pos, t.end) <= 400) { finishTrip(t.id, true); continue; }
-      if (t.legs && t.leg < t.stops.length && haversine(pos, t.stops[t.leg]) <= 250) {
-        put('t:' + t.id, { ...t, leg: t.leg + 1 });
-        render();
-        toast(`✓ Vyzvednuto: ${M(t.stops[t.leg].id).name}. Navigace na další zastávku je připravená.`);
+      if (!mine.has(t.id) || t.planned) continue;
+      const other = $('#app').classList.contains('open') && sheetKind !== 'next'; // don't take over a sheet in use
+      if (t.legs && t.leg < t.stops.length) {
+        const s = t.stops[t.leg];
+        if (pos && Date.now() - legSince(t) >= 60e3 && haversine(pos, s) <= 250) {
+          advanceLeg(t.id);
+          if ((away || sheetKind === 'next') && !other) return openNextStop(t.id, true);
+          render();
+          toast(`✓ ${t.ret ? 'Vysazeno' : 'Vyzvednuto'}: ${M(s.id).name}. Navigace na další zastávku je připravená.`);
+          return;
+        }
+        // back from the navigation app (its route ended at the stop) and GPS can't confirm: ask, one tap either way
+        if (away >= 90e3 && away < 3 * 3600e3 && !other) return openNextStop(t.id, false);
+        continue;
       }
+      if (pos && Date.now() - t.ts >= 3 * 60e3 && haversine(pos, t.end) <= 400) finishTrip(t.id, true);
     }
   } finally { arrivalBusy = false; }
 }
 function startTripWatch() {
-  document.addEventListener('visibilitychange', () => { updateLocShare(); if (document.visibilityState === 'visible') setTimeout(checkArrival, 800); });
-  setInterval(checkArrival, 45000);
+  // how long WhoDrives was out of sight, also across a reload (phones may restart a web app left in the background)
+  const markAway = () => { try { localStorage.setItem(AWAY_KEY, String(Date.now())); } catch (e) {} };
+  const awayFor = () => { // read once: the next return counts from the next time we leave
+    try { const v = +localStorage.getItem(AWAY_KEY); localStorage.removeItem(AWAY_KEY); return v ? Date.now() - v : 0; } catch (e) { return 0; }
+  };
+  document.addEventListener('visibilitychange', () => {
+    updateLocShare();
+    if (document.visibilityState === 'hidden') return markAway();
+    const away = awayFor();
+    setTimeout(() => checkArrival(away), 800);
+  });
+  window.addEventListener('pagehide', markAway);
+  setInterval(() => checkArrival(), 45000);
   setInterval(updateLocShare, 15000);
-  setTimeout(checkArrival, 1500);
+  const away = document.visibilityState === 'visible' ? awayFor() : 0;
+  setTimeout(() => checkArrival(away), 1500);
 }
 
 /* ---------- Live position of the driver during a trip ----------
@@ -1022,6 +1096,10 @@ document.addEventListener('error', e => {
   if (e.target?.classList?.contains('loc-map')) e.target.closest('.loc-mapbox')?.classList.add('noimg');
 }, true);
 
+const goodTrip = t => t.legs && t.stops.length
+  ? '🚗 Šťastnou cestu! Po každé zastávce se přepni do WhoDrives – další spustíš jedním klepnutím.'
+  : '🚗 Šťastnou cestu! V cíli otevři appku a jízda se zapíše sama.';
+
 /* ---------- Actions (merged into app.js actions) ---------- */
 const mapActions = {
   'trip': () => openTripSheet(),
@@ -1052,13 +1130,13 @@ const mapActions = {
   },
   'start-trip': () => {
     if (!tp?.res) return;
-    const id = tp.id, trip2 = buildTrip2();
-    put('t:' + id, buildTrip());
+    const id = tp.id, trip = buildTrip(), trip2 = buildTrip2();
+    put('t:' + id, trip);
     if (trip2) put('t:' + rid(), trip2);
     if (tp.dir === 'back') try { localStorage.removeItem(RET_KEY); } catch (e) {}
     rememberTrip(id, true);
     // let the browser follow the link first, then tidy up the UI
-    setTimeout(() => { closeSheet(); tab = 'home'; render(); toast('🚗 Šťastnou cestu! V cíli otevři appku a jízda se zapíše sama.'); }, 80);
+    setTimeout(() => { closeSheet(); tab = 'home'; render(); toast(goodTrip(trip)); }, 80);
   },
   'trip-nav': () => {},
   'tp-share': () => {
@@ -1104,13 +1182,18 @@ const mapActions = {
     if (!doc) return;
     put('t:' + id, { ...doc, planned: false, ts: Date.now(), dep: Date.now() });
     rememberTrip(id, true);
-    setTimeout(() => { render(); toast('🚗 Šťastnou cestu! V cíli otevři appku a jízda se zapíše sama.'); }, 80);
+    setTimeout(() => { render(); toast(goodTrip(doc)); }, 80);
   },
+  // also a link (opens the navigation to the next stop): let the browser follow it first, then redraw
   'trip-next': t => {
-    const doc = grp().docs['t:' + t.dataset.id]?.d;
-    if (!doc) return;
-    put('t:' + t.dataset.id, { ...doc, leg: Math.min(doc.leg + 1, doc.stops.length) });
-    render();
+    if (!advanceLeg(t.dataset.id, 1, t.dataset.leg === undefined ? null : +t.dataset.leg)) return;
+    setTimeout(() => { if (sheetKind === 'next') closeSheet(); render(); }, 80);
+  },
+  'next-go': () => setTimeout(() => { if (sheetKind === 'next') closeSheet(); }, 80),
+  'leg-undo': t => {
+    if (!advanceLeg(t.dataset.id, -1)) return;
+    closeSheet(); render();
+    toast('↩︎ Vráceno – zastávka pořád čeká.');
   },
   'trip-done': t => finishTrip(t.dataset.id, false),
   'loc-view': t => openLocSheet(t.dataset.id),
