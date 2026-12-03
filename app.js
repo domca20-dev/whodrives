@@ -940,14 +940,15 @@ function render({ animate = false } = {}) {
    ===================================================================== */
 let draft = null, qrCtx = null, lastFocus = null, sheetKind = null;
 const BG = ['#top', '#view', '#tabs', '#fab'];
-const sheetHead = (title, closable = true) => `<div class="grab" aria-hidden="true"></div>
+const sheetHead = (title, closable = true) => `${closable ? '<div class="grab" aria-hidden="true"></div>' : ''}
   <div class="sheet-head"><h3 id="sheetTitle" tabindex="-1">${esc(title)}</h3>
   ${closable ? `<button class="close-x" data-act="close-modal" type="button" aria-label="Zavřít">${icons.x}</button>` : ''}</div>`;
-// a sheet that has to be finished (saying who you are): no close button, scrim and Escape do nothing
+// a sheet that has to be finished (saying who you are): a whole page with no close button; scrim and Escape do nothing
 let sheetLock = false;
+function lockSheet(on) { sheetLock = on; $('#sheet').classList.toggle('full', on); }
 
 function openSheetShell(html, kind = 'generic') {
-  sheetLock = false;
+  lockSheet(false);
   lastFocus = document.activeElement;
   $('#toast').classList.remove('show'); toastAction = null;
   sheetKind = kind;
@@ -1518,7 +1519,7 @@ function openMemberSheet(id, { me = false, gate = false } = {}) {
     ${me && m ? `<button class="link-btn center" data-act="me-change" type="button">Nejsem ${esc(m.name)} – vybrat jinak</button>` : ''}
     ${me && !m && gate ? '<button class="link-btn center" data-act="me-change" type="button">← Zpět na seznam party</button>' : ''}
     ${me && !gate && Object.keys(pf).length ? `<button class="link-btn center muted" data-act="profile-forget" type="button">Zapomenout moje údaje v tomhle telefonu</button>` : ''}`, me ? 'me' : 'member');
-  sheetLock = gate;
+  lockSheet(gate);
 }
 
 /** Your own details without any group yet (first open of the app): kept on this phone, copied into each group you join. */
@@ -1531,7 +1532,7 @@ function openProfileSheet({ gate = false } = {}) {
       ${gate ? '' : '<button class="btn soft" data-act="close-modal" type="button">Zavřít</button>'}
       <button class="btn primary" data-act="save-profile" type="button">${gate ? 'Pokračovat' : 'Uložit'}</button>
     </div>`, 'me');
-  sheetLock = gate;
+  lockSheet(gate);
 }
 
 /** Who are you in this group? Big buttons, no hunting around the app. With `gate`, there is no way around it. */
@@ -1548,7 +1549,7 @@ function openWelcome({ change = false, gate = false } = {}) {
     </div>
     <span class="hint">${profileOk(pf) ? 'Tvoje údaje se doplní z tohohle telefonu, jen je potvrdíš.' : 'Pak vyplníš telefon, e-mail a adresu.'} Kdo jsi, si pamatuje jen tenhle telefon.</span>
     ${gate ? '' : '<div class="sheet-acts"><button class="btn soft" data-act="close-modal" type="button">Zavřít</button></div>'}`, 'welcome');
-  sheetLock = gate;
+  lockSheet(gate);
 }
 
 function openPresetSheet(id) {

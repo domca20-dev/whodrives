@@ -353,6 +353,14 @@ button:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 3
 .open .scrim { opacity: 1; pointer-events: auto; }
 .open .sheet { transform: none; visibility: visible; }
 .grab { width: 42px; height: 5px; border-radius: 3px; background: var(--line-strong); margin: 0 auto 10px; }
+/* saying who you are can't be skipped: a whole page that fades in, not a card that looks like it could be swiped away */
+.sheet.full {
+  top: 0; max-height: none; border-radius: 0;
+  padding-top: calc(24px + env(safe-area-inset-top, 0px));
+  transform: none; opacity: 0; transition: opacity .25s var(--ease);
+}
+.open .sheet.full { opacity: 1; }
+.sheet.full h3 { font-size: 1.6rem; }
 .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .sheet h3 { margin: 0; font-size: 1.22rem; font-weight: 900; letter-spacing: -0.01em; outline: none; }
 .sheet .sec { margin: 16px 0 7px; }
