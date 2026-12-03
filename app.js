@@ -901,6 +901,10 @@ function renderGroup() {
 
   <div class="sec"><span>Tohle zařízení</span></div>
   <div class="list">
+    <button class="row row-btn" data-act="geo-help" type="button">
+      <span class="main"><b>📍 Poloha</b><small>${geoPerm === 'granted' ? 'Jízdy se v cíli ukončí samy a parta vidí, kde jsi' : geoDenied() ? 'Zakázaná – klepni a uvidíš, jak ji zapnout' : 'Klepni a povol – jízdy se pak v cíli ukončí samy'}</small></span>
+      <span class="val">${geoPerm === 'granted' ? '<span class="tag ok">zapnutá</span>' : geoDenied() ? '<span class="tag nocar">zakázaná</span>' : ''}</span>${icons.chev}
+    </button>
     <button class="row row-btn" data-act="pick-me" type="button">
       <span class="main"><b>${meId() ? `Moje údaje – ${esc(M(meId()).name)}` : 'Kdo jsem?'}</b><small>${meId() ? 'Telefon, adresa a účet. Tenhle telefon si je pamatuje i pro další skupiny.' : 'Podle toho appka ukazuje tvoje časy a bilanci. Ukládá se jen tady.'}</small></span>${icons.chev}
     </button>

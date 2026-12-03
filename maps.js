@@ -284,7 +284,7 @@ const needsLegs = (nav, stops) => nav === 'waze' || (nav === 'google' && stops >
 let geoPerm = 'unknown';
 try {
   navigator.permissions?.query({ name: 'geolocation' })
-    .then(s => { geoPerm = s.state; s.onchange = () => { geoPerm = s.state; }; })
+    .then(s => { geoPerm = s.state; s.onchange = () => { geoPerm = s.state; geoChanged(); }; })
     .catch(() => {});
 } catch (e) {}
 const geoOkBefore = () => { try { return localStorage.getItem('whodrives-plus.geo') === '1'; } catch (e) { return false; } };
@@ -294,11 +294,80 @@ function currentPos({ prompt = false } = {}) {
     const silentOk = geoPerm === 'granted' || (geoPerm === 'unknown' && geoOkBefore());
     if (!prompt && !silentOk) return resolve(null);
     navigator.geolocation.getCurrentPosition(p => {
+      const was = geoPerm;
       geoPerm = 'granted';
       try { localStorage.setItem('whodrives-plus.geo', '1'); } catch (e) {}
+      if (was === 'denied') geoChanged();
       resolve({ lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy });
-    }, () => resolve(null), { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
+    }, e => { geoFailed(e); resolve(null); }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 });
   });
+}
+
+/* ---------- Location turned off ----------
+   Once someone taps "Don't allow", a web page can't bring the browser's question back – only the phone's
+   settings can. So wherever location matters, a denied state shows the steps for this phone instead. */
+const geoDenied = () => geoPerm === 'denied';
+function geoFailed(e) {
+  if (e?.code !== 1 || geoPerm === 'denied') return; // 1 = permission denied (or location off for the browser)
+  geoPerm = 'denied';
+  geoChanged();
+}
+function geoChanged() {
+  document.querySelectorAll('[data-gps-slot]').forEach(el => { el.innerHTML = gpsSlotHtml(el.dataset.gpsSlot); });
+  if (sheetKind === 'trip' && tp) renderTripSheet();
+  if (sheetKind === 'geo') renderGeoSheet();
+  render();
+}
+const isAndroid = () => /Android/.test(navigator.userAgent);
+const isIOS = () => !isAndroid() && (/iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)); // iPads say Mac
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+/** Steps to switch location back on, for the phone and browser this runs in. */
+function geoStepsHtml() {
+  const app = isStandalone();
+  const steps = isIOS() ? [
+    'Otevři <b>Nastavení → Soukromí a zabezpečení → Polohové služby</b>. Musí být zapnuté a u <b>Safari</b> (případně <b>Weby Safari</b>) nastav <b>Při používání aplikace</b>.',
+    'V <b>Nastavení → Safari</b> (v novějším iOS <b>Nastavení → Aplikace → Safari</b>) sjeď dolů na <b>Poloha</b> a vyber <b>Zeptat se</b> nebo <b>Povolit</b>.',
+    `${app ? 'Zavři WhoDrives (přejeď ho nahoru z přepínače aplikací) a otevři ho znovu' : 'Vrať se sem a stránku načti znovu'}, pak klepni na „Zkusit znovu“.`
+  ] : isAndroid() ? [
+    'Zapni polohu v telefonu: stáhni horní lištu a klepni na <b>Poloha</b>.',
+    app ? 'Podrž prst na ikoně WhoDrives → <b>Informace o aplikaci → Oprávnění → Poloha</b> → <b>Povolit jen při používání aplikace</b>.'
+      : 'V Chromu klepni na ikonu vlevo od adresy stránky → <b>Oprávnění</b> (nebo <b>Nastavení webu</b>) → <b>Poloha</b> → <b>Povolit</b>.',
+    'Vrať se do WhoDrives a klepni na „Zkusit znovu“.'
+  ] : [
+    'Klikni na ikonu vlevo od adresy stránky → <b>Poloha</b> → <b>Povolit</b>.',
+    'Stránku načti znovu, nebo klikni na „Zkusit znovu“.'
+  ];
+  return `<ol class="geo-steps">${steps.map(x => `<li>${x}</li>`).join('')}</ol>`;
+}
+/** Inline help where location is used: steps + a retry. With `fid`, a successful retry fills that address field. */
+const geoHelpHtml = (fid = '') => `<details class="geo-help"><summary>📍 Poloha je zakázaná – jak ji zapnout?</summary>
+  ${geoStepsHtml()}<button class="btn sm outline" data-act="geo-retry" ${fid ? `data-f="${fid}"` : ''} type="button">Zkusit znovu</button></details>`;
+const gpsSlotHtml = fid => (geoDenied() ? geoHelpHtml(fid)
+  : `<button class="link-btn" data-act="place-gps" data-f="${fid}" type="button">📍 Použít moji aktuální polohu</button>`);
+
+/** Settings → Poloha: what location is good for, its state on this phone and how to change it. */
+function openGeoSheet() {
+  openSheetShell(`${sheetHead('📍 Poloha')}<div id="geoBox"></div>
+    <div class="sheet-acts"><button class="btn soft" data-act="close-modal" type="button">Zavřít</button></div>`, 'geo');
+  renderGeoSheet();
+}
+function renderGeoSheet() {
+  const box = document.getElementById('geoBox');
+  if (!box || sheetKind !== 'geo') return;
+  const st = !navigator.geolocation ? 'none' : geoPerm === 'granted' ? 'on' : geoDenied() ? 'off' : 'ask';
+  box.innerHTML = `
+    <p class="hint lead">${{ on: '✓ Poloha je v tomhle telefonu povolená.', off: 'Poloha je v tomhle telefonu zakázaná.', ask: 'Poloha zatím není povolená.', none: 'Tenhle prohlížeč polohu neumí.' }[st]}</p>
+    <div class="sec">K čemu ji appka používá</div>
+    <ul class="geo-uses">
+      <li>V cíli se jízda ukončí a zapíše sama.</li>
+      <li>Při jízdě po zastávkách (Waze) se zastávka odškrtne sama.</li>
+      <li>Parta vidí, kde jsi a kdy u nich budeš.</li>
+      <li>Adresu nebo start trasy vybereš jedním klepnutím podle toho, kde stojíš.</li>
+    </ul>
+    <span class="hint">Bez polohy appka funguje taky, jen tyhle věci odklikáš ručně. Poloha se zjišťuje jen při otevřené appce.</span>
+    ${st === 'ask' ? '<button class="btn primary block" style="margin-top:14px" data-act="geo-retry" type="button">📍 Povolit polohu</button>' : ''}
+    ${st === 'off' ? `<div class="sec">Jak ji zapnout</div>${geoStepsHtml()}<button class="btn primary block" style="margin-top:6px" data-act="geo-retry" type="button">Zkusit znovu</button>` : ''}
+    ${st === 'on' ? '<span class="hint" style="margin-top:10px">Vypnout ji jde kdykoli v nastavení telefonu nebo prohlížeče.</span>' : ''}`;
 }
 
 /* ---------- Address field with autocomplete ---------- */
@@ -316,7 +385,7 @@ function placeInnerHtml(fid) {
   const p = placeState[fid];
   if (p) return `<div class="place-chosen"><span>📍 ${esc(p.label)}</span><button class="link-btn" data-act="place-clear" data-f="${fid}" type="button">Změnit</button></div>`;
   return `<input class="inp" data-place="${fid}" type="search" enterkeyhint="search" autocomplete="off" spellcheck="false" maxlength="150" placeholder="Začni psát adresu nebo místo…" aria-label="Hledat adresu">
-    ${placeOpts[fid]?.gps ? `<button class="link-btn" data-act="place-gps" data-f="${fid}" type="button">📍 Použít moji aktuální polohu</button>` : ''}
+    ${placeOpts[fid]?.gps ? `<span data-gps-slot="${fid}">${gpsSlotHtml(fid)}</span>` : ''}
     <div class="sugg" id="sg-${fid}" role="listbox"></div>`;
 }
 function placeInput(el) {
@@ -536,7 +605,9 @@ function tripResultHtml() {
   if (tp.riders.length < 2 && !tp.car2) return '<div class="preview warn">Vyber aspoň jednoho spolujezdce.</div>';
   const A = legEnds(tp.driver);
   if (!A.start) {
-    if (tp.from === 'gps') return '<div class="preview">📍 Zjišťuji tvoji polohu… (povol ji, nebo vyber místo ručně)</div>';
+    if (tp.from === 'gps') return geoDenied()
+      ? `<div class="preview warn">📍 Poloha je v telefonu zakázaná – vyber start ručně, nebo ji zapni.</div>${geoHelpHtml()}`
+      : '<div class="preview">📍 Zjišťuji tvoji polohu… (povol ji, nebo vyber místo ručně)</div>';
     return back ? '<div class="preview">Vyber, odkud jedete – místo akce.</div>' : '<div class="preview">Řidič nemá uloženou adresu – vyber „Moje poloha“.</div>';
   }
   if (!A.end) return back ? `<div class="preview warn">${esc(M(tp.driver).name)} nemá uloženou adresu domova – doplň ji ve Skupině.</div>` : '<div class="preview">Vyber, kam jedete – oblíbenou trasu nebo adresu.</div>';
@@ -650,6 +721,7 @@ function renderTripSheet() {
          ${startHere}
          ${sendBlock}
          ${geoPerm === 'granted' ? `<span class="hint ok">📍 ${back ? 'Doma' : 'Po příjezdu'} stačí otevřít appku – jízda se ukončí sama.</span>`
+           : geoDenied() ? geoHelpHtml()
            : '<button class="link-btn" data-act="geo-allow" type="button">📍 Povolit polohu, ať se jízda v cíli ukončí sama</button>'}`)
       + (tp.car2 ? `<span class="hint">🚗 Druhé auto se uloží jako naplánovaná jízda – ${esc(M(tp.car2.driver).name)} ji spustí v liště.</span>` : '')
     : `<button class="btn primary" style="margin-top:16px" type="button" disabled>${needTime ? 'Zadej čas odjezdu' : over ? 'Nevejdete se do auta' : back ? '▶ Rozvézt' : '▶ Vyrazit'}</button>`}
@@ -962,7 +1034,7 @@ function updateLocShare() {
   const t = myDriveTrip();
   const on = !!t && locPref() && document.visibilityState === 'visible' && 'geolocation' in navigator;
   if (on && locWatch == null) {
-    locWatch = navigator.geolocation.watchPosition(p => { onLocFix(p).catch(() => {}); }, () => {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 60000 });
+    locWatch = navigator.geolocation.watchPosition(p => { onLocFix(p).catch(() => {}); }, geoFailed, { enableHighAccuracy: true, maximumAge: 10000, timeout: 60000 });
     keepScreenOn(true);
   } else if (!on && locWatch != null) {
     navigator.geolocation.clearWatch(locWatch);
@@ -1035,6 +1107,7 @@ function locLine(t, loc) {
 }
 /** The driver's own line in the trip bar. */
 function locOwnLine() {
+  if (locPref() && geoDenied()) return `<div class="tb-loc">📍 Poloha je v telefonu zakázaná, takže tě parta nevidí. <button class="link-btn" data-act="geo-help" type="button">Jak ji zapnout</button></div>`;
   return locPref()
     ? `<div class="tb-loc">📍 Parta vidí, kde jsi, dokud máš WhoDrives otevřené. <button class="link-btn" data-act="loc-off" type="button">Vypnout</button></div>`
     : `<div class="tb-loc">📍 Polohu partě neukazuješ. <button class="link-btn" data-act="loc-on" type="button">Ukázat</button></div>`;
@@ -1119,7 +1192,11 @@ const mapActions = {
     const fid = t.dataset.f;
     t.disabled = true; t.textContent = '📍 Zjišťuji polohu…';
     const p = await currentPos({ prompt: true });
-    if (!p) { t.disabled = false; t.textContent = '📍 Použít moji aktuální polohu'; return toast('Polohu se nepodařilo zjistit – povol ji v nastavení prohlížeče.'); }
+    if (!p) {
+      if (geoDenied()) return toast('Poloha je zakázaná – návod, jak ji zapnout, je pod adresou.');
+      t.disabled = false; t.textContent = '📍 Použít moji aktuální polohu';
+      return toast('Polohu se teď nepodařilo zjistit – napiš adresu, nebo to zkus venku.');
+    }
     let label = 'Moje poloha';
     try { label = await reverseGeocode(p); } catch (e) {}
     placeState[fid] = { label, lat: p.lat, lon: p.lon };
@@ -1127,8 +1204,26 @@ const mapActions = {
   },
   'geo-allow': async () => {
     const p = await currentPos({ prompt: true });
-    toast(p ? '📍 Díky! V cíli stačí otevřít appku.' : 'Poloha není povolená – v cíli pak klepni na „Dojeli jsme“.');
+    toast(p ? '📍 Díky! V cíli stačí otevřít appku.' : geoDenied() ? 'Poloha je zakázaná – návod je přímo pod tlačítkem.' : 'Poloha není povolená – v cíli pak klepni na „Dojeli jsme“.');
     renderTripSheet();
+  },
+  'geo-help': () => openGeoSheet(),
+  // after the phone's settings were changed (or the browser asks again): try once more
+  'geo-retry': async t => {
+    const fid = t.dataset.f;
+    t.disabled = true;
+    const p = await currentPos({ prompt: true });
+    t.disabled = false;
+    if (!p) return toast(geoDenied() ? 'Poloha je pořád zakázaná – projdi kroky výše a zkus to znovu.' : 'Polohu se teď nepodařilo zjistit – zkus to venku.');
+    if (geoPerm !== 'granted') geoPerm = 'granted';
+    geoChanged();
+    if (fid && document.getElementById('pf-' + fid)) {
+      let label = 'Moje poloha';
+      try { label = await reverseGeocode(p); } catch (e) {}
+      placeState[fid] = { label, lat: p.lat, lon: p.lon };
+      refreshPlace(fid);
+    }
+    toast('📍 Poloha je povolená. Díky!');
   },
   'start-trip': () => {
     if (!tp?.res) return;
