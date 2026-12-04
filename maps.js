@@ -944,10 +944,15 @@ function tripBarsHtml() {
           ? `<a class="btn sm ${pinged || t.ret ? 'accent' : 'glass'}" href="${esc(navUrl({ ...t, leg: t.leg + 1 }))}" target="_blank" rel="noopener noreferrer" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}">✓ ${done} – jet dál</a>`
           : `<button class="btn sm ${pinged || t.ret ? 'accent' : 'glass'}" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}" type="button">✓ ${t.ret ? 'Vysazen(a)' : 'Nastoupil(a)'}: ${esc(next.name)}</button>`)
         : t.legs ? `<button class="btn sm glass" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}" type="button">✓ ${done}: ${esc(next.name)}</button>` : '';
+    const myIdx = myStop ? t.stops.indexOf(myStop) : -1;
+    const etaAt = myStop && myIdx >= t.leg && !t.ret && !waitsForMe
+      ? (loc && !loc.done.includes(me) && loc.arr[me] && Date.now() - loc.at < LOC_STALE ? loc.arr[me] : t.dep + myStop.eta * 60e3) : 0;
+    const countdown = etaAt ? `<div class="tb-eta" data-eta="${Math.round(etaAt)}" data-live="${loc && loc.arr[me] ? 1 : 0}">${etaText(etaAt, !!(loc && loc.arr[me]))}</div>` : '';
     return `<section class="trip-bar${waitsForMe ? ' waiting' : ''}" aria-label="Probíhající jízda">
       <div class="tb-top"><span class="tb-lbl">${old ? '⏰ Jízda pořád běží' : t.ret ? '🏠 Rozvoz probíhá' : '🚗 Jízda probíhá'}</span><small>${esc(dateLabel(t.ts))}</small></div>
       <b class="tb-title">${esc(d.name)}${youTag(t.driver)} → ${esc(t.label)}</b>
       <small class="tb-sub">${sub}</small>
+      ${countdown}
       ${hereLine}
       ${live}
       <div class="tb-acts">
@@ -988,6 +993,26 @@ function finishTrip(id, auto) {
    switches back to WhoDrives, the next stop is one tap away: a sheet with a big button
    that opens the navigation to it (and marks the stop as done if GPS couldn't tell). */
 const legSince = t => t.legAt || t.ts;
+/** The driver waits at a stop: the trip says so (the person's open app rings) and their phone gets a notification. */
+function sendHere(id, sid, base = null) {
+  const doc = base || grp()?.docs['t:' + id]?.d;
+  if (!doc || !doc.stops.some(s => s.id === sid)) return null;
+  const next = { ...doc, here: { id: sid, at: Date.now() } };
+  put('t:' + id, next);
+  scheduleSync(0);
+  notify([sid], { t: `🚗 ${M(doc.driver).name} je tu!`, b: 'Čeká na tebe. Můžeš jít ven.', tag: 'here-' + id, urgent: true });
+  return next;
+}
+/** A trip has started or is planned: everyone picked up gets their own time. */
+function notifyTrip(t, planned) {
+  const d = M(t.driver).name;
+  t.stops.forEach(s => {
+    const at = t.dep + s.eta * 60e3;
+    notify([s.id], planned
+      ? { t: `📌 ${d} tě ${t.ret ? 'odveze domů' : 'vyzvedne'} ${whenText(at)}`, b: `${t.label} · ${settings().title}`, tag: 'trip-' + t.ts }
+      : { t: t.ret ? `🏠 ${d} rozváží domů` : `🚗 ${d} vyráží`, b: `${t.ret ? 'U tebe' : 'U tebe'} kolem ${hm(at)} · ${t.label}`, tag: 'trip-' + t.ts, urgent: true });
+  });
+}
 function advanceLeg(id, by = 1, from = null) {
   const doc = grp()?.docs['t:' + id]?.d;
   if (!doc || (from !== null && doc.leg !== from)) return null; // a stale button or a double tap: nothing to do
@@ -1046,7 +1071,7 @@ async function checkArrival(away = 0) {
         const s = t.stops[t.leg];
         if (pos && Date.now() - legSince(t) >= 60e3 && haversine(pos, s) <= 250) {
           const moved = advanceLeg(t.id);
-          if (moved && !t.ret && t.here?.id !== s.id) put('t:' + t.id, { ...moved, here: { id: s.id, at: Date.now() } });
+          if (moved && !t.ret && t.here?.id !== s.id) sendHere(t.id, s.id, moved);
           if ((away || sheetKind === 'next') && !other) return openNextStop(t.id, true);
           render();
           toast(`✓ ${t.ret ? 'Vysazeno' : 'Vyzvednuto'}: ${M(s.id).name}. Navigace na další zastávku je připravená.`);
@@ -1148,7 +1173,7 @@ async function onLocFix(p) {
     t.stops.forEach((s, i) => { if (i < last) done.add(s.id); });
     const left = t.stops.filter(s => !done.has(s.id));
     const reached = !t.ret && t.stops.find(s => haversine(pos, s) <= 150 && !(prev?.done || []).includes(s.id) && t.here?.id !== s.id);
-    if (reached) { const doc = grp().docs['t:' + t.id]?.d; if (doc) put('t:' + t.id, { ...doc, here: { id: reached.id, at: now } }); }
+    if (reached) sendHere(t.id, reached.id);
     let arr = prev?.arr || {}, etaAt = prev?.etaAt || 0;
     if (now - etaAt > LOC_ROUTE_EVERY || moved > 2000 || left.length !== t.stops.length - (prev?.done || []).length) {
       try {
@@ -1312,6 +1337,7 @@ const mapActions = {
     const id = tp.id, trip = buildTrip(), trip2 = buildTrip2();
     put('t:' + id, trip);
     if (trip2) put('t:' + rid(), trip2);
+    notifyTrip(trip, false); if (trip2) notifyTrip(trip2, true);
     if (tp.dir === 'back') try { localStorage.removeItem(RET_KEY); } catch (e) {}
     rememberTrip(id, true);
     // let the browser follow the link first, then tidy up the UI
@@ -1352,6 +1378,7 @@ const mapActions = {
     const trip = buildTrip({ planned: true }), trip2 = buildTrip2();
     put('t:' + tp.id, trip);
     if (trip2) put('t:' + rid(), trip2);
+    notifyTrip(trip, true); if (trip2) notifyTrip(trip2, true);
     if (tp.dir === 'back') try { localStorage.removeItem(RET_KEY); } catch (e) {}
     closeSheet(); tab = 'home'; render();
     toast(`📌 Naplánováno na ${dayWord(trip.dep)}${hm(trip.dep)}${trip2 ? ' (2 auta)' : ''}. Pošli partě časy.`, { label: 'Poslat', run: () => shareTrip(trip, trip2) });
@@ -1360,6 +1387,7 @@ const mapActions = {
     const id = t.dataset.id, doc = grp().docs['t:' + id]?.d;
     if (!doc) return;
     put('t:' + id, { ...doc, planned: false, ts: Date.now(), dep: Date.now() });
+    notifyTrip({ ...doc, dep: Date.now() }, false);
     rememberTrip(id, true);
     setTimeout(() => { render(); toast(goodTrip(doc)); }, 80);
   },
@@ -1377,13 +1405,11 @@ const mapActions = {
   'trip-done': t => finishTrip(t.dataset.id, false),
   'here': t => {
     const id = t.dataset.id, doc = grp().docs['t:' + id]?.d, sid = t.dataset.stop;
-    if (!doc || !doc.stops.some(s => s.id === sid)) return;
-    put('t:' + id, { ...doc, here: { id: sid, at: Date.now() } });
-    scheduleSync(0);
+    if (!sendHere(id, sid)) return;
     if (sheetKind === 'next') closeSheet();
     render(); sfx.pop(); buzz(25);
     const m = M(sid), dn = M(doc.driver).name;
-    toast(`📣 ${m.name} to uvidí v appce – zazvoní mu telefon, pokud má WhoDrives otevřené.`, m.phone ? {
+    toast(m.push?.length ? `📣 ${m.name} dostal(a) upozornění na mobil.` : `📣 ${m.name} to uvidí v appce – upozornění na mobil zapnuté nemá.`, m.phone ? {
       label: 'Poslat i SMS', run: () => { location.href = smsHref(m.phone, `🚗 Jsem před domem, můžeš jít ven. (${dn}, WhoDrives)`); }
     } : undefined);
   },
@@ -1442,9 +1468,10 @@ const mapActions = {
   // start without opening a navigation app: WhoDrives stays on screen, so the others see the position live
   'start-here': () => {
     if (!tp?.res) return;
-    const id = tp.id, trip2 = buildTrip2();
-    put('t:' + id, buildTrip());
+    const id = tp.id, trip2 = buildTrip2(), trip = buildTrip();
+    put('t:' + id, trip);
     if (trip2) put('t:' + rid(), trip2);
+    notifyTrip(trip, false); if (trip2) notifyTrip(trip2, true);
     if (tp.dir === 'back') try { localStorage.removeItem(RET_KEY); } catch (e) {}
     rememberTrip(id, true);
     closeSheet(); tab = 'home'; render();

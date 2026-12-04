@@ -11,12 +11,13 @@ Kdo dnes řídí? Férové střídání aut v partě podle ujetých kilometrů. 
 | `app.js` | logika, ukládání, synchronizace |
 | `qr.js` | generátor QR kódu (běží lokálně, účet ani částka neopouští telefon) |
 | `maps.js` | adresy, nejrychlejší pořadí vyzvednutí, odkazy do navigací, automatický zápis jízdy |
-| `fun.js` | zvuky a efekty (🔥, ✓), „Jsem tu“ pro čekající, měsíční shrnutí (taxikář a passenger princess měsíce), náhled Wrapped, pozvánka QR kódem, přidání na plochu |
+| `fun.js` | zvuky a efekty (🔥, ✓), „Jsem tu“ pro čekající, měsíční shrnutí (taxikář a passenger princess měsíce), náhled Wrapped, pozvánka QR kódem, přidání na plochu, upozornění na mobil, reakce na jízdy, odznaky a série, „Jedeš dnes?“, odpočet „za X min u tebe“ |
 | `config.js` | adresa a veřejný klíč Supabase (prázdné = jen lokální režim) |
 | `sw.js`, `manifest.webmanifest`, ikony | instalace na plochu a offline režim |
 | `supabase/schema.sql` | databáze pro sdílení skupin |
 | `supabase/plus.sql` | předplatné WhoDrives Plus a poloha řidiče (spustit po `schema.sql`, jde spustit opakovaně) |
-| `supabase/functions/` | serverové funkce pro platby přes Stripe (checkout, portál, webhook) |
+| `supabase/push.sql` | upozornění na mobil (spustit po `plus.sql`, jde spustit opakovaně) |
+| `supabase/functions/` | serverové funkce: platby přes Stripe (checkout, portál, webhook) a `push-send` pro upozornění |
 | `dev/mock-server.mjs` | lokální backend pro vývoj: databáze, serverové funkce i Stripe nanečisto |
 | `archive/` | předchozí verze (nenahrává se) |
 
@@ -35,6 +36,8 @@ Kdo dnes řídí? Férové střídání aut v partě podle ujetých kilometrů. 
 - Představení (od 3.4): kdo appku na telefonu otevře poprvé, s pozvánkou i bez ní, nejdřív vyplní jméno, telefon, e-mail a adresu (účet je dobrovolný). Okno nejde zavřít. Údaje zůstanou jen v telefonu (`whodrives-plus.profile`) a do každé skupiny se zkopírují. Po pozvánce člověk ještě vybere, kdo ze skupiny je, nebo se přidá jako nový, a appka ho rovnou zařadí do skupiny, do které byl pozvaný. Když Mapy.com zrovna neodpovídají, adresa se nevynutí a appka se na ni zeptá při příštím otevření.
 - Poloha (od 3.5): když ji člověk jednou zakáže, webová appka už prohlížeč nepřiměje, aby se zeptal znovu. Jde to jen v nastavení telefonu nebo prohlížeče. Proto je ve Skupině řádek „📍 Poloha“ se stavem a návodem pro iPhone, Android i počítač. Tam, kde se poloha používá (tlačítko u adresy, plánovač, sdílení polohy za jízdy), se místo nefunkčního tlačítka ukáže stejný návod s tlačítkem „Zkusit znovu“.
 - Navigace po zastávkách (od 3.3): odkaz do Waze umí jen cíl, žádné zastávky (a v samotném Waze jde ručně přidat jen jedna), totéž Google Maps v mobilu nad 3 zastávky. WhoDrives proto vede řidiče po zastávkách: když se z navigace vrátí do appky, ukáže velké tlačítko na další zastávku. Pokud GPS potvrdí, že je u zastávky, odškrtne ji samo, jinak se zeptá „Je X v autě?“. Bez změny databáze, `legAt` je uvnitř zašifrované jízdy.
+- Upozornění na mobil (od 3.7): telefon, který je zapne, dostane pro každou skupinu náhodné ID. Server (`wd_push_subs`) zná jen to ID a adresu push služby (Google/Apple/Mozilla), ne jméno. Které ID patří komu, je uložené uvnitř šifrované karty člena. Text upozornění šifruje appka klíčem skupiny, funkce `push-send` ho jen přepošle (navíc zašifrovaný podle RFC 8291) a rozšifruje ho až service worker příjemce. Klíče VAPID si funkce vygeneruje sama při prvním použití (`wd_push_keys`, jen service role), nikdo je nemusí nikam vkládat. Push jde jen na známé push služby. Na iPhonu fungují upozornění jen z appky přidané na plochu (iOS 16.4+). Nasazení: v SQL Editoru spusť `supabase/push.sql`, nasaď funkci `push-send` a vypni u ní „Verify JWT“.
+- Reakce, odznaky a „Jedeš dnes?“ (od 3.7) nepotřebují nic nového v databázi: reakce jsou uvnitř zašifrované jízdy, odznaky se počítají z jízd a odpověď „Jedu / Dnes ne“ je stejný dokument `off:`, jakým se dřív označovalo „dnes nemůže“.
 - Časy jízdy appka sama neodesílá. Odkaz `sms:` / `wa.me` jen otevře zprávu s číslem a textem a odeslání potvrdí člověk. Žádná SMS brána, žádné poplatky.
 - Skupina = tajný odkaz (192 bitů náhody). Kdo odkaz má, vidí a upravuje skupinu, takže ho posílej jen partě.
 - Klíč se drží v části URL za `#`, takže se neposílá na server a neukládá do logů. Po otevření ho appka z adresního řádku smaže.

@@ -109,8 +109,12 @@ const withContact = (o, d) => {
   const phone = str(d.phone, 16), email = str(d.email, 80);
   if (PHONE_RE.test(phone)) o.phone = phone;
   if (EMAIL_RE.test(email)) o.email = email;
+  // this person's phones that get notifications (random ids; the server doesn't know whose they are)
+  const push = Array.isArray(d.push) ? [...new Set(d.push.filter(x => /^[a-z0-9]{8,24}$/.test(x)))].slice(-4) : [];
+  if (push.length) o.push = push;
   return o;
 };
+const REACTS = ['👏', '🙏', '🔥', '😂'];
 const cleanRiders = (list, driver) => {
   const riders = Array.isArray(list) ? [...new Set(list.filter(x => ID_RE.test(x)))].slice(0, 30) : [];
   if (!riders.includes(driver)) riders.unshift(driver);
@@ -147,6 +151,10 @@ function cleanDoc(key, d) {
       if (!ID_RE.test(d.driver)) return null;
       const r = { driver: d.driver, riders: cleanRiders(d.riders, d.driver), km: Math.round(n(d.km, 1, 5000, 1)), label: str(d.label, 40) || 'Jízda', night: !!d.night, sober: !!d.sober, ts: ts(d.ts) };
       if (d.auto) r.auto = true;
+      if (d.re && typeof d.re === 'object') { // reactions: member id → emoji
+        const re = Object.fromEntries(Object.entries(d.re).filter(([k, v]) => ID_RE.test(k) && REACTS.includes(v)).slice(0, 30));
+        if (Object.keys(re).length) r.re = re;
+      }
       return r;
     }
     case 't': { // a ride in progress (planned route, navigation running)
@@ -744,6 +752,8 @@ function renderHome() {
   return `
   ${whoCard}
   ${returnCardHtml()}
+  ${goingCardHtml()}
+  ${pushCardHtml()}
   ${installCardHtml()}
   ${hero}
   <div class="eco-bar" title="Společný přínos skupiny díky tomu, že nejezdíte víc auty naráz">
@@ -798,7 +808,7 @@ function renderRides() {
       const wKm = Math.round(value(r));
       const bonus = r.night || r.sober;
       const passengers = r.riders.filter(i => i !== r.driver);
-      return `<button class="row row-btn" data-act="edit-ride" data-k="${esc(r.k)}" type="button">
+      return `<div class="ride-item"><button class="row row-btn" data-act="edit-ride" data-k="${esc(r.k)}" type="button">
         ${av(d)}
         <span class="main">
           <b>${esc(r.label)}${r.night ? ' <span class="tag">🌙 noc ×1,2</span>' : ''}${r.sober ? ' <span class="tag sober">🥤 nepil ×1,5</span>' : ''}</b>
@@ -808,7 +818,7 @@ function renderRides() {
           <span class="stack" title="${esc(passengers.map(i => M(i).name).join(', '))}">${passengers.map(i => av(M(i))).join('')}</span>
           <small>${r.km} km${bonus ? ` → ${wKm} km` : ''}</small>
         </span>
-      </button>`;
+      </button>${reactBarHtml(r)}</div>`;
     }
     const f = M(r.from), to = M(r.to);
     return `<button class="row row-btn" data-act="edit-pay" data-k="${esc(r.k)}" type="button">
@@ -824,7 +834,7 @@ function renderRides() {
 
 function renderSettle() {
   const p = plan();
-  const report = rides().length ? `<div class="sec"><span>Přehled</span></div><div class="list">${monthRowHtml()}${wrappedRowHtml()}${reportCardHtml()}</div>` : '';
+  const report = rides().length ? `<div class="sec"><span>Přehled</span></div><div class="list">${monthRowHtml()}${badgesRowHtml()}${wrappedRowHtml()}${reportCardHtml()}</div>` : '';
   if (!p.length) return `<div class="empty"><span class="big">🎉</span><b>Všechno je vyrovnané</b>Nikdo nikomu nedluží ani kilometr.</div>${report}`;
   const com = committed();
   return `
@@ -923,6 +933,7 @@ function renderGroup() {
       <span class="main"><b>📍 Poloha</b><small>${geoPerm === 'granted' ? 'Jízdy se v cíli ukončí samy a parta vidí, kde jsi' : geoDenied() ? 'Zakázaná – klepni a uvidíš, jak ji zapnout' : 'Klepni a povol – jízdy se pak v cíli ukončí samy'}</small></span>
       <span class="val">${geoPerm === 'granted' ? '<span class="tag ok">zapnutá</span>' : geoDenied() ? '<span class="tag nocar">zakázaná</span>' : ''}</span>${icons.chev}
     </button>
+    ${pushRowHtml()}
     <button class="row row-btn" data-act="sound-toggle" type="button" aria-pressed="${soundOn()}">
       <span class="main"><b>🔊 Zvuky a efekty</b><small>Cinknutí po dojeté jízdě, 🔥 po zápisu, zvonek, když na tebe řidič čeká</small></span>
       <span class="val">${soundOn() ? '<span class="tag ok">zapnuté</span>' : '<span class="tag nocar">vypnuté</span>'}</span>
@@ -956,6 +967,7 @@ function render({ animate = false } = {}) {
   updateLocShare(); // start/stop sending the driver's position
   if (sheetKind === 'loc') renderLocSheet();
   hereCheck(); // the driver is waiting for me → ring
+  afterRender(); // new badges, notifications for a group joined later
 }
 
 /* =====================================================================
@@ -1113,7 +1125,7 @@ const trialOk = (g = grp()) => PLUS.trialDays > 0 && !g.planUntil;
 const dmy = t => new Date(t).toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric', year: 'numeric' }).replace(/ /g, '\u00a0');
 const PLUS_FEATURES = [
   { icon: '📊', title: 'Vyúčtování sezóny', text: 'Kdo kolik odřídil a kolik to dělá v korunách. Za měsíc, sezónu i rok, s exportem do tabulky.', ready: true },
-  { icon: '🔔', title: 'Upozornění na mobil', text: '„Dnes řídí Bára“, „Vyzvednu tě v 7:32“, připomenutí vyrovnání.' },
+  { icon: '🔔', title: 'Upozornění na mobil', text: '„David je tu!“, „Vyrážím, u tebe v 7:32“, potlesk za jízdu.', ready: true },
   { icon: '🔁', title: 'Pravidelné jízdy', text: 'Trénink každý čtvrtek v 18:00 se naplánuje sám.' },
   { icon: '💛', title: 'Bez reklam, data dál šifrovaná', text: 'Předplatné platí vývoj, ne vaše data.', ready: true },
 ];

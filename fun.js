@@ -494,8 +494,259 @@ function openInstallSheet() {
     <div class="sheet-acts"><button class="btn primary" data-act="install-done" type="button">Hotovo 👍</button></div>`, 'install');
 }
 
+/* ---------- Notifications on the phone (Web Push) ----------
+   Each phone that switches them on gets a random id per group (sid). The server keeps where to deliver
+   (the browser's push address), the group keeps which member has which sid (inside the encrypted member card).
+   The text is encrypted with the group key; only the receiving phone's service worker can read it.
+   The VAPID key comes from the server (push-send makes it on first use). iPhone: only from the home screen app. */
+const PUSH_LS = 'whodrives-plus.push', PUSH_SKIP = 'whodrives-plus.pushSkip', VAPID_LS = 'whodrives-plus.vapid';
+const pushApi = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushPossible = (g = grp()) => SYNC_ON && pushApi() && !!g?.secret && !!g.enc && !g.demo && /^https:$/.test(location.protocol);
+const pushNeedsHome = () => isIOS() && !isStandalone();
+const pushPerm = () => ('Notification' in window ? Notification.permission : 'denied');
+const pushOn = (g = grp()) => !!g && pushPerm() === 'granted' && !!readMap(PUSH_LS)[g.id];
+function idb() {
+  return new Promise((ok, no) => {
+    const r = indexedDB.open('whodrives-plus-push', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('subs');
+    r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+  });
+}
+async function idbSet(k, v) {
+  const db = await idb();
+  await new Promise((ok, no) => { const tx = db.transaction('subs', 'readwrite'); v === undefined ? tx.objectStore('subs').delete(k) : tx.objectStore('subs').put(v, k); tx.oncomplete = ok; tx.onerror = () => no(tx.error); });
+  db.close();
+}
+async function vapidKey() {
+  try { const v = localStorage.getItem(VAPID_LS); if (v) return v; } catch (e) {}
+  const { key } = await billing('push-send', { op: 'key' });
+  try { localStorage.setItem(VAPID_LS, key); } catch (e) {}
+  return key;
+}
+/** Switch notifications on for a group on this phone. With `ask`, asks for the permission (needs a tap). */
+async function pushSubscribe(g = grp(), { ask = false } = {}) {
+  if (!pushPossible(g) || pushNeedsHome()) return false;
+  if (ask && pushPerm() === 'default') await Notification.requestPermission();
+  if (pushPerm() !== 'granted') return false;
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(await vapidKey()) });
+  const j = sub.toJSON(), map = readMap(PUSH_LS), sid = map[g.id] || rid(12), keys = await groupKeys(g);
+  await rpc('wd_sub_set', { p_secret: keys.auth, p_sid: sid, p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth });
+  await idbSet(sid, { key: keys.key });
+  map[g.id] = sid; writeMap(PUSH_LS, map);
+  pushClaim(g, sid);
+  return true;
+}
+/** My sid belongs to my member card only (after "this is me" changed, it moves). */
+function pushClaim(g, sid) {
+  const me = meId(g);
+  for (const [k, v] of Object.entries(g.docs)) {
+    if (!k.startsWith('m:') || v.del || !v.d) continue;
+    const has = (v.d.push || []).includes(sid), mine = k === 'm:' + me;
+    if (mine && !has) put(k, { ...v.d, push: [...(v.d.push || []), sid].slice(-4) }, g);
+    if (!mine && has) put(k, { ...v.d, push: v.d.push.filter(x => x !== sid) }, g);
+  }
+}
+async function pushUnsubscribe(g = grp()) {
+  const map = readMap(PUSH_LS), sid = map[g.id];
+  if (!sid) return;
+  delete map[g.id]; writeMap(PUSH_LS, map);
+  const me = meId(g), m = me && g.docs['m:' + me]?.d;
+  if (m?.push?.includes(sid)) put('m:' + me, { ...m, push: m.push.filter(x => x !== sid) }, g);
+  try { await rpc('wd_sub_del', { p_secret: (await groupKeys(g)).auth, p_sid: sid }); await idbSet(sid); } catch (e) {}
+}
+/** Send a notification to members' phones (never to myself). n = { t: title, b: body, tag, urgent } */
+async function notify(ids, n) {
+  const g = grp();
+  if (!SYNC_ON || !g?.secret || !g.enc || g.demo) return;
+  const me = meId(), sids = [...new Set(ids.filter(id => id !== me).flatMap(id => M(id).push || []))].slice(0, 20);
+  if (!sids.length) return;
+  try {
+    const keys = await groupKeys(g), iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode('push') }, keys.key,
+      te.encode(JSON.stringify({ t: n.t, b: n.b, g: settings().title, tag: n.tag || 'wd' }))));
+    const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12);
+    await billing('push-send', { token: keys.auth, to: sids, data: { e: b64u(out) }, urgent: !!n.urgent });
+  } catch (e) { console.warn('notify', e); }
+}
+let pushTried = new Set();
+function pushAuto() { // notifications already allowed on this phone: also for a group joined later, once "who am I" is known
+  const g = grp();
+  if (!g || pushPerm() !== 'granted' || !pushPossible(g) || !meId(g) || pushTried.has(g.id)) return;
+  const sid = readMap(PUSH_LS)[g.id];
+  const m = g.docs['m:' + meId(g)]?.d;
+  if (sid && m?.push?.includes(sid)) return;
+  pushTried.add(g.id);
+  pushSubscribe(g).catch(e => console.warn('push', e));
+}
+function pushRowHtml() {
+  const g = grp();
+  if (!SYNC_ON || !g?.secret || g.demo || !pushApi()) return '';
+  const on = pushOn(g), denied = pushPerm() === 'denied';
+  const sub = pushNeedsHome() ? 'Na iPhonu jen z appky na ploše – nejdřív ji tam přidej'
+    : !g.enc ? 'Jen v šifrovaných skupinách'
+    : denied ? 'Zakázané v prohlížeči – povol je v nastavení webu'
+    : on ? 'Dozvíš se, když řidič vyráží nebo na tebe čeká' : 'Klepni a zapni – „David je tu!“ přijde i se zavřenou appkou';
+  return `<button class="row row-btn" data-act="push-toggle" type="button" ${denied || pushNeedsHome() || !g.enc ? 'disabled' : ''}>
+      <span class="main"><b>🔔 Upozornění na mobil</b><small>${sub}</small></span>
+      <span class="val">${on ? '<span class="tag ok">zapnutá</span>' : denied ? '<span class="tag nocar">zakázaná</span>' : ''}</span></button>`;
+}
+function pushCardHtml() {
+  const g = grp();
+  if (!pushPossible(g) || pushNeedsHome() || !meId() || pushPerm() !== 'default' || readMap(PUSH_SKIP)[g.id]) return '';
+  return `<section class="card me-card">
+    <div class="me-head"><h4>🔔 Zapni si upozornění</h4><button class="close-x" data-act="push-skip" type="button" aria-label="Teď ne">${icons.x}</button></div>
+    <p>Pípne ti, když řidič vyráží a v kolik u tebe bude, a hlavně když už na tebe čeká před domem. I se zavřenou appkou.</p>
+    <div class="acts"><button class="btn primary" data-act="push-toggle" type="button">🔔 Zapnout</button></div>
+  </section>`;
+}
+
+/* ---------- Reactions on rides ---------- */
+function reactBarHtml(r) {
+  const me = meId(), re = r.re || {};
+  if (!me || r.riders.length < 2) return '';
+  const counts = REACTS.map(e => [e, Object.values(re).filter(x => x === e).length]);
+  const who = Object.entries(re).map(([id, e]) => `${e} ${M(id).name}`).join(', ');
+  return `<div class="rx" ${who ? `title="${esc(who)}"` : ''}>${counts.map(([e, c]) => `<button class="rx-b${re[me] === e ? ' on' : ''}" data-act="react" data-k="${esc(r.k)}" data-e="${e}" type="button" aria-pressed="${re[me] === e}" aria-label="${e}${c ? ` ${c}` : ''}">${e}${c ? `<small>${c}</small>` : ''}</button>`).join('')}
+    ${who ? `<span class="rx-who">${esc(who)}</span>` : ''}</div>`;
+}
+
+/* ---------- Badges & streak (worked out from the rides, nothing stored but what you've seen) ---------- */
+const BADGE_SEEN = 'whodrives-plus.badges';
+function myCounts(id = meId()) {
+  const rs = rides().filter(r => r.riders.length >= 2);
+  const c = { drove: 0, droveN: 0, rodeN: 0, night: 0, sober: 0, fair: 0 };
+  rs.forEach(r => {
+    if (r.driver === id) { c.drove += r.km; c.droveN++; if (r.night) c.night++; if (r.sober) c.sober++; }
+    else if (r.riders.includes(id)) c.rodeN++;
+  });
+  c.react = rs.filter(r => r.driver === id).reduce((a, r) => a + Object.keys(r.re || {}).length, 0);
+  return c;
+}
+const BADGES = [
+  { id: 'first', icon: '🚗', name: 'První jízda za volantem', k: 'droveN', need: 1 },
+  { id: 'km100', icon: '💯', name: '100 km za volantem', k: 'drove', need: 100 },
+  { id: 'km500', icon: '🛣️', name: '500 km za volantem', k: 'drove', need: 500 },
+  { id: 'km1000', icon: '🏆', name: '1000 km za volantem', k: 'drove', need: 1000 },
+  { id: 'taxi10', icon: '🚕', name: 'Taxikář – 10 jízd za volantem', k: 'droveN', need: 10 },
+  { id: 'night3', icon: '🌙', name: 'Noční jezdec – 3 noční jízdy', k: 'night', need: 3 },
+  { id: 'sober3', icon: '🥤', name: 'Střízlivý anděl – 3× nepil(a)', k: 'sober', need: 3 },
+  { id: 'ride10', icon: '🎒', name: 'Věrný spolujezdec – 10 jízd', k: 'rodeN', need: 10 },
+  { id: 'clap10', icon: '👏', name: 'Oblíbený řidič – 10 reakcí', k: 'react', need: 10 },
+];
+/** Weeks in a row (up to this one or last one) with at least one shared ride. */
+function weekStreak() {
+  const wk = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); };
+  const weeks = new Set(rides().filter(r => r.riders.length >= 2).map(r => wk(r.ts)));
+  let w = wk(Date.now()), n = 0;
+  if (!weeks.has(w)) w -= 7 * 864e5; // this week isn't over yet
+  while (weeks.has(w)) { n++; w = wk(w - 3 * 864e5); }
+  return n;
+}
+const earned = (c = myCounts()) => BADGES.filter(b => c[b.k] >= b.need).map(b => b.id);
+function badgeCheck() {
+  const g = grp(), me = meId();
+  if (!g || g.joining || !me || g.demo) return;
+  const seen = readMap(BADGE_SEEN), key = g.id + ':' + me, have = earned();
+  if (!seen[key]) { seen[key] = have; return writeMap(BADGE_SEEN, seen); } // first look: no flood of old badges
+  const fresh = have.filter(id => !seen[key].includes(id));
+  if (!fresh.length) return;
+  seen[key] = have; writeMap(BADGE_SEEN, seen);
+  const b = BADGES.find(x => x.id === fresh[fresh.length - 1]);
+  setTimeout(() => { emojiBurst([b.icon, '✨', '🏅'], 14); sfx.ching(); toast(`🏅 Nový odznak: ${b.icon} ${b.name}!`, { label: 'Ukázat', run: openBadges }); }, 900);
+}
+const badgesRowHtml = () => meId() ? `<button class="row row-btn" data-act="badges" type="button">
+  <span class="main"><b>🏅 Moje odznaky</b><small>${earned().length} z ${BADGES.length}${weekStreak() > 1 ? ` · 🔥 parta jezdí ${weekStreak()} týdny v řadě` : ''}</small></span>${icons.chev}</button>` : '';
+function openBadges() {
+  const c = myCounts(), have = new Set(earned(c)), st = weekStreak();
+  openSheetShell(`${sheetHead('🏅 Moje odznaky')}
+    <div class="streak${st ? '' : ' off'}"><span aria-hidden="true">🔥</span><div><b>${st} ${plural(st, 'týden', 'týdny', 'týdnů')} v řadě</b><small>${st ? 'Parta jezdí spolu každý týden. Nepřerušte to!' : 'Jeďte spolu tenhle týden a série začne.'}</small></div></div>
+    <div class="badges">${BADGES.map(b => {
+      const on = have.has(b.id), pct = Math.min(100, Math.round(c[b.k] / b.need * 100));
+      return `<div class="badge-i${on ? ' on' : ''}"><span class="bi" aria-hidden="true">${b.icon}</span><b>${esc(b.name)}</b>
+        ${on ? '<small>získáno ✓</small>' : `<span class="bp"><i style="width:${pct}%"></i></span><small>${Math.round(c[b.k])} / ${b.need}</small>`}</div>`;
+    }).join('')}</div>`, 'badges');
+}
+
+/* ---------- "Jedeš dnes?" – on days with a saved trip or a planned one ---------- */
+function goingCardHtml() {
+  const me = meId(), g = grp();
+  if (!me) return '';
+  const today = new Date().getDay(), day = ymd();
+  const route = presets().find(p => p.route && p.route.day === today && (p.route.driver === me || p.route.stops.includes(me)));
+  const planned = activeTrips().find(t => t.planned && ymd(new Date(t.dep)) === day && t.riders.includes(me));
+  if (!route && !planned) return '';
+  const doc = id => g.docs[`off:${day}:${id}`];
+  const answered = id => !!doc(id) && !doc(id).del;
+  const no = id => answered(id) && doc(id).d?.on;
+  const people = (planned ? planned.riders : [route.route.driver, ...route.route.stops]).filter(id => members().some(m => m.id === id));
+  const yes = people.filter(id => answered(id) && !no(id)), nope = people.filter(no), wait = people.filter(id => !answered(id));
+  const what = planned ? `${planned.label} ${hm(planned.dep)}` : `${route.label}${route.route.time ? ' ' + route.route.time : ''}`;
+  const list = `<div class="going-list">${yes.map(id => `<span class="gl yes">${av(M(id))}${esc(M(id).name)}</span>`).join('')}${nope.map(id => `<span class="gl no">${av(M(id))}${esc(M(id).name)}</span>`).join('')}${wait.map(id => `<span class="gl">${av(M(id))}${esc(M(id).name)} ?</span>`).join('')}</div>`;
+  if (answered(me)) return `<section class="card going-card done"><div class="me-head"><h4>${no(me) ? '❌ Dnes nejedeš' : '✅ Jedeš'} · ${esc(what)}</h4>
+    <button class="link-btn" data-act="going" data-v="${no(me) ? 1 : 0}" type="button">Změnit</button></div>${list}</section>`;
+  return `<section class="card going-card"><h4>🙋 Jedeš dnes? · ${esc(what)}</h4>
+    <p>Řidič hned uvidí, koho nabírat.</p>
+    <div class="acts"><button class="btn primary" data-act="going" data-v="1" type="button">✅ Jedu</button><button class="btn soft" data-act="going" data-v="0" type="button">❌ Dnes ne</button></div>
+    ${list}</section>`;
+}
+
+/* ---------- Countdown for whoever waits for a pickup ---------- */
+function etaText(at, live) {
+  const m = Math.round((at - Date.now()) / 60e3);
+  if (m <= 0) return '🚗 <b>Každou chvíli u tebe</b>';
+  return `⏱ <b>Za ${m} min u tebe</b> <small>${hm(at)}${live ? ' · podle polohy' : ' · podle plánu'}</small>`;
+}
+setInterval(() => {
+  document.querySelectorAll('.tb-eta[data-eta]').forEach(el => { el.innerHTML = etaText(+el.dataset.eta, el.dataset.live === '1'); });
+}, 15000);
+
+function afterRender() { badgeCheck(); pushAuto(); }
+
 /* ---------- Actions (merged into app.js actions) ---------- */
 const funActions = {
+  'push-toggle': t => withBusy(t, async () => {
+    const g = grp();
+    try {
+      if (pushOn(g)) { await pushUnsubscribe(g); render(); return toast('🔕 Upozornění z téhle skupiny vypnutá.'); }
+      const ok = await pushSubscribe(g, { ask: true });
+      render();
+      if (ok) { sfx.pop(); toast('🔔 Hotovo – upozornění chodí i se zavřenou appkou.'); }
+      else toast(pushPerm() === 'denied' ? 'Upozornění jsou v prohlížeči zakázaná – povol je v nastavení webu.' : 'Upozornění se nepodařilo zapnout.');
+    } catch (e) { console.warn(e); toast(navigator.onLine ? 'Upozornění se teď nepodařilo zapnout. Zkus to za chvíli.' : 'Jsi offline – zkus to po připojení.'); }
+  }),
+  'push-skip': () => { const m = readMap(PUSH_SKIP); m[grp().id] = 1; writeMap(PUSH_SKIP, m); render(); },
+  'react': t => {
+    const doc = grp().docs[t.dataset.k]?.d, me = meId(), e = t.dataset.e;
+    if (!doc || !me) return;
+    const re = { ...(doc.re || {}) }, adding = re[me] !== e;
+    if (adding) re[me] = e; else delete re[me];
+    put(t.dataset.k, { ...doc, re });
+    render();
+    if (adding) {
+      sfx.pop(); buzz(15);
+      const r = t.getBoundingClientRect(), a = $('#app').getBoundingClientRect(), s = document.createElement('span');
+      s.className = 'fx-emoji'; s.textContent = e; s.style.left = `${r.left - a.left}px`; s.style.bottom = `${a.bottom - r.top}px`;
+      s.style.setProperty('--dx', '0px'); s.style.setProperty('--r', '0deg'); s.style.setProperty('--s', '1');
+      s.addEventListener('animationend', () => s.remove()); fxLayer().appendChild(s);
+      if (doc.driver !== me) notify([doc.driver], { t: `${e} ${M(me).name} reaguje na tvoji jízdu`, b: `${doc.label} · ${doc.km} km`, tag: 'react-' + t.dataset.k });
+    }
+  },
+  'badges': () => openBadges(),
+  'going': t => {
+    const me = meId(), on = t.dataset.v === '0'; // on = "can't come today"
+    put(`off:${ymd()}:${me}`, { on });
+    render();
+    if (!on) { sfx.pop(); toast('✅ Super, počítá se s tebou.'); }
+    else {
+      toast('Dobře, dnes bez tebe. Řidič to uvidí.');
+      const today = new Date().getDay(), planned = activeTrips().find(x => x.planned && ymd(new Date(x.dep)) === ymd() && x.riders.includes(me));
+      const route = presets().find(p => p.route && p.route.day === today && p.route.stops.includes(me));
+      const driver = planned?.driver || route?.route.driver;
+      if (driver && driver !== me) notify([driver], { t: `❌ ${M(me).name} dnes nejede`, b: `${planned?.label || route.label} – nemusíš pro něj/ni zajíždět`, tag: 'going-' + me });
+    }
+  },
   'here-ok': () => { closeFunOverlay(); toast('👍 Tak hurá ven!'); },
   'month': t => { const n = new Date(); openMonth(t.dataset.y ? +t.dataset.y : n.getFullYear(), t.dataset.m ? +t.dataset.m : n.getMonth()); },
   'month-nav': t => {
