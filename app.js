@@ -134,7 +134,14 @@ function cleanDoc(key, d) {
     }
     case 'pr': {
       const label = str(d.label, 40);
-      return label ? withPlace({ label, km: Math.round(n(d.km, 1, 5000, 10)), order: n(d.order, 0, 1e13, 0) }, d.place) : null;
+      if (!label) return null;
+      const o = withPlace({ label, km: Math.round(n(d.km, 1, 5000, 10)), order: n(d.order, 0, 1e13, 0) }, d.place);
+      const rt = d.route; // a saved whole trip: who drives and whom they pick up, in this order (back = reversed)
+      if (rt && typeof rt === 'object' && ID_RE.test(rt.driver)) {
+        const stops = Array.isArray(rt.stops) ? [...new Set(rt.stops.filter(x => ID_RE.test(x) && x !== rt.driver))].slice(0, 12) : [];
+        o.route = { driver: rt.driver, stops, day: Number.isInteger(rt.day) && rt.day >= 0 && rt.day <= 6 ? rt.day : -1, time: /^([01]\d|2[0-3]):[0-5]\d$/.test(rt.time || '') ? rt.time : '' };
+      }
+      return o;
     }
     case 'r': {
       if (!ID_RE.test(d.driver)) return null;
@@ -149,7 +156,7 @@ function cleanDoc(key, d) {
       const stops = (Array.isArray(d.stops) ? d.stops : []).slice(0, 12)
         .map(s => (s && ID_RE.test(s.id) && cleanPlace(s)) ? { id: s.id, ...cleanPlace(s), eta: Math.round(n(s.eta, 0, 6000, 0) * 10) / 10 } : null).filter(Boolean);
       const t0 = ts(d.ts);
-      return {
+      const o = {
         dep: n(d.dep, 0, 4102444800000, t0), planned: !!d.planned, ret: !!d.ret, log: d.log !== false,
         driver: d.driver, riders: cleanRiders(d.riders, d.driver), start: cleanPlace(d.start), stops, end,
         km: Math.round(n(d.km, 0, 5000, 0) * 10) / 10, mins: Math.round(n(d.mins, 0, 6000, 0) * 10) / 10, back: !!d.back,
@@ -157,6 +164,9 @@ function cleanDoc(key, d) {
         nav: NAVS.includes(d.nav) ? d.nav : 'mapy', legs: !!d.legs, leg: Math.round(n(d.leg, 0, 20, 0)),
         legAt: Math.round(n(d.legAt, 0, 4102444800000, 0)), ts: ts(d.ts)
       };
+      // "I'm here": the driver waits at this stop (the person's phone rings when WhoDrives is open)
+      if (d.here && typeof d.here === 'object' && stops.some(s => s.id === d.here.id)) o.here = { id: d.here.id, at: ts(d.here.at) };
+      return o;
     }
     case 'p': {
       if (!ID_RE.test(d.from) || !ID_RE.test(d.to) || d.from === d.to) return null;
@@ -395,7 +405,10 @@ function createDemo() {
     const docs = g.docs, ids = {};
     docs.settings = { d: cleanDoc('settings', { title, kind, rates: DEFAULT_RATES }) };
     ms.forEach(([key, name, color, car, place], i) => { ids[key] = rid(); docs['m:' + ids[key]] = { d: cleanDoc('m:x', { name, color, car, order: i, iban: car ? 'CZ6508000000192000145399' : '', place }) }; });
-    prs.forEach(([label, km, place], i) => { docs['pr:' + rid()] = { d: cleanDoc('pr:x', { label, km, order: i, place }) }; });
+    prs.forEach(([label, km, place, rt], i) => {
+      const route = rt && { driver: ids[rt[0]], stops: rt[1].map(k => ids[k]), day: rt[2], time: rt[3] };
+      docs['pr:' + rid()] = { d: cleanDoc('pr:x', { label, km, order: i, place, route }) };
+    });
     rs.forEach(([ago, label, km, drv, riders, night, sober]) => {
       docs['r:' + rid()] = { d: cleanDoc('r:x', { label, km, driver: ids[drv], riders: riders.map(x => ids[x]), night, sober, ts: noon(ago) }) };
     });
@@ -409,7 +422,7 @@ function createDemo() {
      ['mic', 'Michal', '#2F7D4E', true, { label: 'Dejvická, Praha', lat: 50.10027, lon: 14.39303 }],
      ['ste', 'Ondra', '#D97706', true, { label: 'Palmovka, Praha', lat: 50.10431, lon: 14.47474 }],
      ['jan', 'Jakub', '#6B4FA0', false, { label: 'Florenc, Praha', lat: 50.09051, lon: 14.43853 }]],
-    [['Trénink hala', 24, { label: 'Sportovní hala, Strahov', lat: 50.08063, lon: 14.38757 }], ['Venkovní zápas', 68], ['Soustředění', 145], ['Týmová večeře', 18]],
+    [['Trénink hala', 24, { label: 'Sportovní hala, Strahov', lat: 50.08063, lon: 14.38757 }, ['dav', ['ste', 'dom', 'jan'], 4, '17:30']], ['Venkovní zápas', 68], ['Soustředění', 145], ['Týmová večeře', 18]],
     [[0, 'Trénink hala', 24, 'dom', ['dom', 'dav', 'mic', 'jan']], [3, 'Venkovní zápas', 68, 'dom', ['dom', 'dav', 'ste', 'jan']],
      [7, 'Týmová oslava', 28, 'dom', ['dom', 'mic', 'ste', 'jan'], true, true], [14, 'Trénink hala', 24, 'ste', ['ste', 'dav', 'mic', 'jan']],
      [21, 'Trénink hala', 24, 'dav', ['dav', 'dom', 'mic', 'ste', 'jan']]],
@@ -672,7 +685,7 @@ function renderHome() {
     return `<div class="empty"><span class="big">👋</span><b>Skupina je skoro připravená</b>
       ${ms.length < 2 ? 'Přidej ostatní členy party' : 'Aspoň jeden člen musí mít auto'} – pak appka začne vybírat řidiče.
       <div style="margin-top:16px"><button class="btn primary" data-act="add-member" type="button">＋ Přidat člena</button></div>
-      ${grp().secret && canShareLinks() ? `<div style="margin-top:8px"><button class="btn outline block" data-act="invite" type="button">Pozvat ostatní odkazem</button></div>` : ''}
+      ${grp().secret && canShareLinks() ? `<div class="two" style="margin-top:8px"><button class="btn outline" data-act="invite" type="button">Poslat odkaz</button><button class="btn outline" data-act="invite-qr" type="button">▦ Ukázat QR kód</button></div>` : ''}
     </div>`;
   }
   const b = balances();
@@ -731,12 +744,15 @@ function renderHome() {
   return `
   ${whoCard}
   ${returnCardHtml()}
+  ${installCardHtml()}
   ${hero}
   <div class="eco-bar" title="Společný přínos skupiny díky tomu, že nejezdíte víc auty naráz">
     <div class="eco-item"><b>${eco.totalKm.toLocaleString('cs-CZ')} km</b><small>ujeto společně</small></div>
     <div class="eco-item"><b>${eco.savedTrips}×</b><small>auto zůstalo doma</small></div>
     <div class="eco-item"><b>−${eco.savedCo2} kg</b><small>CO₂ ušetřeno</small></div>
   </div>
+  ${monthCardHtml()}
+  ${routesHtml()}
 
   <div class="sec"><span>Kdo dnes může řídit</span><small>Klepni pro změnu</small></div>
   <div class="chips">${ms.map(m => m.car
@@ -764,7 +780,8 @@ function renderHome() {
         <small>${v > 0.5 ? 'odřízeno navíc' : v < -0.5 ? (m.car ? 'má odřídit' : 'k vyrovnání') : 'na nule'}</small>
       </div>
     </div>`;
-  }).join('')}</div>`;
+  }).join('')}</div>
+  ${wrappedCardHtml()}`;
 }
 
 function renderRides() {
@@ -807,7 +824,7 @@ function renderRides() {
 
 function renderSettle() {
   const p = plan();
-  const report = PLUS_ON && rides().length ? `<div class="sec"><span>Přehled</span></div><div class="list">${reportCardHtml()}</div>` : '';
+  const report = rides().length ? `<div class="sec"><span>Přehled</span></div><div class="list">${monthRowHtml()}${wrappedRowHtml()}${reportCardHtml()}</div>` : '';
   if (!p.length) return `<div class="empty"><span class="big">🎉</span><b>Všechno je vyrovnané</b>Nikdo nikomu nedluží ani kilometr.</div>${report}`;
   const com = committed();
   return `
@@ -844,7 +861,8 @@ function renderGroup() {
       <div class="acts"><button class="btn primary" data-act="new-group" type="button">Založit vlastní skupinu</button></div></div>`;
   else if (canShareLinks() && g.secret) share = `<div class="card invite"><h4>🔗 Pozvat do skupiny</h4>
       <p>Pošli odkaz partě do WhatsAppu. Kdo ho otevře, uvidí stejná data a může zapisovat jízdy. Odkaz posílej jen lidem z party.</p>
-      <div class="acts"><button class="btn primary" data-act="invite" type="button">${icons.share.replace('<svg', '<svg width="16" height="16" style="vertical-align:-3px;margin-right:6px"')}Sdílet odkaz</button></div>
+      <div class="acts"><button class="btn primary" data-act="invite" type="button">${icons.share.replace('<svg', '<svg width="16" height="16" style="vertical-align:-3px;margin-right:6px"')}Sdílet odkaz</button>
+        <button class="btn outline qr-btn" data-act="invite-qr" type="button">▦ QR kód</button></div>
       ${syncLineHtml()}</div>`;
   else share = `<div class="card"><h4>📱 Jen v tomhle zařízení</h4><p>${SYNC_ON ? 'Sdílení odkazem funguje, až bude appka nahraná na webu (https).' : 'Sdílení mezi telefony zatím není zapnuté. Data jsou uložená jen v tomhle prohlížeči.'}</p></div>`;
   if (g.secret && !g.enc) share += `<div class="card" style="margin-top:10px"><h4>🔒 Starší skupina bez šifrování</h4>
@@ -878,7 +896,7 @@ function renderGroup() {
   <div class="sec"><span>Oblíbené trasy</span><small>Rychlý výběr při zápisu</small></div>
   <div class="list">${prs.map(p => `
     <button class="row row-btn" data-act="edit-preset" data-id="${p.id}" type="button">
-      <span class="main"><b>${esc(p.label)}</b>${showAddr ? `<small>${p.place ? '📍 ' + esc(p.place.label) : 'bez adresy cíle'}</small>` : ''}</span><span class="val">${p.km} km</span>${icons.chev}
+      <span class="main"><b>${p.route ? '⭐ ' : ''}${esc(p.label)}</b>${p.route ? `<small>${esc(routeLine(p))}${routeWhen(p.route) ? ' · ' + esc(routeWhen(p.route)) : ''}</small>` : showAddr ? `<small>${p.place ? '📍 ' + esc(p.place.label) : 'bez adresy cíle'}</small>` : ''}</span><span class="val">${p.km} km</span>${icons.chev}
     </button>`).join('')}
     <button class="row row-btn add" data-act="add-preset" type="button">＋ Přidat trasu</button>
   </div>
@@ -904,6 +922,10 @@ function renderGroup() {
     <button class="row row-btn" data-act="geo-help" type="button">
       <span class="main"><b>📍 Poloha</b><small>${geoPerm === 'granted' ? 'Jízdy se v cíli ukončí samy a parta vidí, kde jsi' : geoDenied() ? 'Zakázaná – klepni a uvidíš, jak ji zapnout' : 'Klepni a povol – jízdy se pak v cíli ukončí samy'}</small></span>
       <span class="val">${geoPerm === 'granted' ? '<span class="tag ok">zapnutá</span>' : geoDenied() ? '<span class="tag nocar">zakázaná</span>' : ''}</span>${icons.chev}
+    </button>
+    <button class="row row-btn" data-act="sound-toggle" type="button" aria-pressed="${soundOn()}">
+      <span class="main"><b>🔊 Zvuky a efekty</b><small>Cinknutí po dojeté jízdě, 🔥 po zápisu, zvonek, když na tebe řidič čeká</small></span>
+      <span class="val">${soundOn() ? '<span class="tag ok">zapnuté</span>' : '<span class="tag nocar">vypnuté</span>'}</span>
     </button>
     <button class="row row-btn" data-act="pick-me" type="button">
       <span class="main"><b>${meId() ? `Moje údaje – ${esc(M(meId()).name)}` : 'Kdo jsem?'}</b><small>${meId() ? 'Telefon, adresa a účet. Tenhle telefon si je pamatuje i pro další skupiny.' : 'Podle toho appka ukazuje tvoje časy a bilanci. Ukládá se jen tady.'}</small></span>${icons.chev}
@@ -933,6 +955,7 @@ function render({ animate = false } = {}) {
   $('#fab').classList.toggle('hide', !ready || tab === 'group' || members().length < 2 || !members().some(m => m.car));
   updateLocShare(); // start/stop sending the driver's position
   if (sheetKind === 'loc') renderLocSheet();
+  hereCheck(); // the driver is waiting for me → ring
 }
 
 /* =====================================================================
@@ -991,6 +1014,7 @@ function wheelCheck() {
   if (!g || members().length < 2) return;
   const p = pickDriver();
   if (p.tied.length && !wheelSeen(p)) openWheel(p);
+  else monthCheck(); // a month just ended: its summary, once per phone
 }
 
 /**
@@ -1402,6 +1426,7 @@ function saveRide() {
   // today's draw says nothing about next time (another day = another draw), so don't name anyone on a tie
   const p = pickDriver();
   const next = p.tied.length ? 'Příště je remíza – rozhodne kolo štěstí.' : `Příště řídí ${p.driver ? p.driver.name : 'někdo z dostupných'}.`;
+  celebrate('km');
   toast(`✓ Uloženo ${d.km} km. ${next}`, { label: 'Vrátit', run: () => { del(key); render(); } });
 }
 
@@ -1558,6 +1583,7 @@ function openPresetSheet(id) {
     <label class="fld"><span>Název</span><input class="inp" id="fLabel" maxlength="40" placeholder="např. Trénink hala" value="${esc(p?.label || '')}" ${p ? '' : 'autofocus'}></label>
     <label class="fld"><span>Kilometrů tam i zpět</span><input class="inp" id="fKm" type="number" inputmode="numeric" min="1" max="5000" value="${p ? p.km : ''}"></label>
     ${mapsReady() ? placeFieldHtml('preset', p?.place, { label: 'Adresa cíle', hint: 'Podle ní appka naplánuje cestu přes všechny, koho vezeš.' }) : ''}
+    ${p?.route ? routeEditHtml(p) : ''}
     <div class="sheet-acts">
       ${p ? `<button class="btn danger" data-act="delete-preset" data-id="${p.id}" type="button">Smazat</button>` : `<button class="btn soft" data-act="close-modal" type="button">Zrušit</button>`}
       <button class="btn primary" data-act="save-preset" data-id="${p ? p.id : ''}" type="button">Uložit</button>
@@ -1777,7 +1803,8 @@ const actions = {
     if (!(km >= 1 && km <= 5000)) return fieldError('fKm', 'Zadej kilometry (1–5000).');
     if (mapsReady() && !(await withBusy(t, () => resolvePlace('preset')))) return toast('Adresu cíle se nepodařilo najít – oprav ji, nebo ji smaž.');
     const old = t.dataset.id ? presets().find(p => p.id === t.dataset.id) : null;
-    put('pr:' + (t.dataset.id || rid()), { label, km, order: old ? old.order : Date.now(), place: placeValue('preset', old?.place) });
+    const route = old?.route ? { ...old.route, ...routeWhenForm() } : undefined;
+    put('pr:' + (t.dataset.id || rid()), { label, km, order: old ? old.order : Date.now(), place: placeValue('preset', old?.place), route });
     closeSheet(); render(); toast('✓ Trasa uložena');
   },
   'delete-preset': t => { del('pr:' + t.dataset.id); closeSheet(); render(); toast('Trasa smazána.'); },
@@ -1904,7 +1931,8 @@ const actions = {
     persist(); scheduleSync(50); render();
     toast('🔒 Hotovo – skupina je šifrovaná. Pošli partě nový odkaz.');
   },
-  ...mapActions
+  ...mapActions,
+  ...funActions
 };
 
 function toggleAvail(id, fromHero) {
@@ -1987,6 +2015,7 @@ document.addEventListener('keydown', e => {
     if (primary) { e.preventDefault(); primary.click(); }
   }
   if (e.key !== 'Escape') return;
+  if (funOverlayClose()) return;
   if (wheel) { if (wheel.done) closeWheel(); else wheelReveal(); return; }
   if ($('#app').classList.contains('open')) closeSheet();
   else setGroupPicker(false);

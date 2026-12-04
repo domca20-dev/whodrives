@@ -108,11 +108,14 @@ function bestOrder(n, cost) {
   })(0, 0);
   return bestPath || Array.from({ length: n }, (_, i) => i + 1);
 }
-async function planRoute(start, picks, end, dep) {
+async function planRoute(start, picks, end, dep, fixed = null) {
   const n = picks.length;
   if (n > MAX_PICKUPS) throw new Error('too_many');
   let order = picks.map((_, i) => i + 1);
-  if (n >= 2) {
+  if (fixed && fixed.length) { // a saved trip keeps its order; anyone added on top goes last
+    const at = i => { const k = fixed.indexOf(picks[i - 1].id); return k < 0 ? 99 + i : k; };
+    order.sort((a, b) => at(a) - at(b));
+  } else if (n >= 2) {
     let cost;
     try {
       const m = await matrixM([start, ...picks], [...picks, end]);
@@ -499,7 +502,8 @@ function openTripSheet(opts = {}) {
     from: dir === 'back' ? 'event' : (M(driver).place ? 'home' : 'gps'), gps: null,
     dest: opts.dest || (pr ? { ...pr.place, label: pr.label, preset: pr.id } : null),
     back: dir === 'to', log: false, night: h >= 21 || h < 4, sober: false, nav: navPref(),
-    when: 'now', at: null,
+    when: opts.at ? 'pick' : 'now', at: opts.at || null,
+    fixed: Array.isArray(opts.fixed) && opts.fixed.length ? [...opts.fixed] : null, route: opts.route || null, saving: false,
     res: null, res2: null, busy: false, err: '', sig: ''
   };
   openSheetShell('', 'trip');
@@ -523,7 +527,7 @@ function planSoon(delay = 400) {
   if (!A.start || !A.end) { tp.res = tp.res2 = null; tp.sig = ''; tp.busy = false; return renderTripSheet(); }
   const dep = tpDep();
   const parts = cars().map(c => { const e = legEnds(c.driver); return [c.driver, e.start && [e.start.lat, e.start.lon], e.end && [e.end.lat, e.end.lon], picksOf(c.driver, c.riders)]; });
-  const sig = JSON.stringify([tp.dir, parts, isFuture(dep) ? Math.round(dep / 300000) : 'now']);
+  const sig = JSON.stringify([tp.dir, parts, isFuture(dep) ? Math.round(dep / 300000) : 'now', tp.fixed]);
   if (sig === tp.sig && (tp.res || tp.busy)) return renderTripSheet();
   tp.sig = sig; tp.res = tp.res2 = null; tp.err = ''; tp.busy = true;
   renderTripSheet();
@@ -536,7 +540,7 @@ async function computePlan() {
   let res = null, res2 = null, err = '';
   try {
     const A = legEnds(tp.driver);
-    res = await planRoute(A.start, picksOf(tp.driver, tp.riders), A.end, dep);
+    res = await planRoute(A.start, picksOf(tp.driver, tp.riders), A.end, dep, tp.fixed);
     if (tp.car2) {
       const B = legEnds(tp.car2.driver);
       if (!B.start || !B.end) throw new Error('car2_addr');
@@ -633,6 +637,7 @@ function renderTripSheet() {
   const sheet = $('#sheet'), sc = sheet.scrollTop;
   const active = document.activeElement;
   const typing = active?.dataset?.place === 'dest' ? active.value : null;
+  const keep = ['rtName', 'rtDay', 'rtTime'].map(id => [id, document.getElementById(id)?.value]).filter(([, v]) => v != null); // the save-trip form survives a redraw
   const back = tp.dir === 'back';
   const ms = members(), drv = M(tp.driver), prs = presets().filter(p => p.place);
   const inCar2 = new Set(tp.car2 ? tp.car2.riders : []);
@@ -700,7 +705,9 @@ function renderTripSheet() {
     <button class="sw2" data-tp="sober" role="switch" aria-checked="${tp.sober}" aria-labelledby="lblTSober" type="button"></button></div>` : ''}
 
   <div class="sec">Trasa</div>
+  ${tp.fixed ? `<div class="fixed-note">📌 Pořadí podle uložené cesty${tp.route ? ` „${esc(tp.route.label)}“` : ''}<button class="link-btn" data-act="tp-unfix" type="button">Seřadit nejrychleji</button></div>` : ''}
   ${tripResultHtml()}
+  ${ready && !tp.car2 ? saveRouteHtml() : ''}
 
   <div class="sec">Navigovat v</div>
   <div class="seg" role="radiogroup" aria-label="Navigace">${NAVS.map(k => `
@@ -726,6 +733,7 @@ function renderTripSheet() {
       + (tp.car2 ? `<span class="hint">🚗 Druhé auto se uloží jako naplánovaná jízda – ${esc(M(tp.car2.driver).name)} ji spustí v liště.</span>` : '')
     : `<button class="btn primary" style="margin-top:16px" type="button" disabled>${needTime ? 'Zadej čas odjezdu' : over ? 'Nevejdete se do auta' : back ? '▶ Rozvézt' : '▶ Vyrazit'}</button>`}
   <span class="hint attrib">Trasy a adresy: © Mapy.com</span>`;
+  keep.forEach(([id, v]) => { const el = document.getElementById(id); if (el) el.value = v; });
   sheet.scrollTop = sc;
   if (typing != null) { const el = sheet.querySelector('[data-place="dest"]'); if (el) { el.value = typing; el.focus(); } }
 }
@@ -765,6 +773,7 @@ function tripClick(t) {
     if (tp.dir === t.dataset.v) return;
     unsplitCars();
     tp.dir = t.dataset.v;
+    if (tp.fixed) tp.fixed.reverse(); // back home: the last one picked up gets off first
     tp.from = tp.dir === 'back' ? 'event' : (M(tp.driver).place ? 'home' : 'gps');
     tp.back = tp.dir === 'to';
     if (tp.from === 'gps' && !tp.gps) locateStart(false);
@@ -797,6 +806,60 @@ function tripClick(t) {
     return renderTripSheet();
   }
   planSoon();
+}
+
+/* ---------- Saved trips: the same way every week ----------
+   A saved trip is a favourite route (pr:) that also remembers who drives and whom they pick up, in this
+   order. "Tam" plans it as saved, "Zpět" drops everybody off in the reverse order. Optional day + time. */
+const DAYS = ['neděle', 'pondělí', 'úterý', 'středa', 'čtvrtek', 'pátek', 'sobota'];
+const DAYS_SHORT = ['ne', 'po', 'út', 'st', 'čt', 'pá', 'so'];
+const routeWhen = r => (r.day >= 0 ? `${r.day === new Date().getDay() ? 'dnes' : DAYS_SHORT[r.day]}${r.time ? ' ' + r.time : ''}` : r.time ? `v ${r.time}` : '');
+const routeLine = p => [M(p.route.driver).name, ...p.route.stops.filter(id => members().some(m => m.id === id)).map(id => M(id).name)].join(' → ') + ' → ' + p.label;
+function routeWhenHtml(r = {}, pre = 'f') {
+  return `<div class="two">
+    <label class="fld"><span>Pravidelně</span><select class="inp" id="${pre}Day"><option value="-1">Kdykoli</option>${[1, 2, 3, 4, 5, 6, 0].map(d => `<option value="${d}" ${r.day === d ? 'selected' : ''}>${DAYS[d]}</option>`).join('')}</select></label>
+    <label class="fld"><span>Odjezd</span><input class="inp" id="${pre}Time" type="time" step="300" value="${esc(r.time || '')}"></label>
+  </div>`;
+}
+const routeWhenForm = (pre = 'f') => ({ day: +(document.getElementById(pre + 'Day')?.value ?? -1), time: document.getElementById(pre + 'Time')?.value || '' });
+function routeEditHtml(p) {
+  const r = p.route, d = M(r.driver);
+  return `<div class="sec">Uložená cesta</div>
+    <div class="route-edit">${av(d)}<span>${esc(routeLine(p))}</span></div>
+    ${routeWhenHtml(r)}
+    <span class="hint">Zastávky změníš tak, že cestu naplánuješ znovu (Vyrazit) a uložíš. <button class="link-btn" data-act="route-forget" data-id="${p.id}" type="button">Zapomenout zastávky</button></span>`;
+}
+function saveRouteHtml() {
+  if (!tp.saving) return `<button class="btn outline block" style="margin-top:8px" data-act="tp-saveroute" type="button">⭐ ${tp.route ? 'Uložit znovu (třeba s jiným pořadím)' : 'Uložit celou cestu na příště'}</button>`;
+  const old = tp.dest?.preset ? presets().find(p => p.id === tp.dest.preset) : null;
+  const h = new Date(tpDep());
+  const name = (old && (!old.route || old.route.driver === tp.driver) ? old.label : tp.dest.preset ? `${tp.dest.label} – ${M(tp.driver).name}` : shortLabel(tp.dest.label)).slice(0, 40);
+  return `<div class="save-route">
+    <b>⭐ Uložit cestu</b>
+    <small>${esc(M(tp.driver).name)} řídí a nabere ${esc((tp.dir === 'back' ? [...tp.res.order].reverse() : tp.res.order).map(id => M(id).name).join(' → ') || 'nikoho')}. Příště stačí jedno klepnutí – tam i zpět (rozvoz v opačném pořadí).</small>
+    <label class="fld"><span>Název</span><input class="inp" id="rtName" maxlength="40" value="${esc(name)}" placeholder="např. Trénink čtvrtek"></label>
+    ${routeWhenHtml({ day: tp.when === 'now' ? h.getDay() : new Date(tpDep()).getDay(), time: tp.when === 'now' ? '' : hm(tpDep()) }, 'rt')}
+    <div class="sheet-acts"><button class="btn soft" data-act="tp-saveroute" type="button">Zrušit</button><button class="btn primary" data-act="route-save" type="button">Uložit cestu</button></div>
+  </div>`;
+}
+/** Home: saved trips, today's first. */
+function routesHtml() {
+  if (!mapsReady()) return '';
+  const today = new Date().getDay();
+  const list = presets().filter(p => p.route && p.place).sort((a, b) => (b.route.day === today) - (a.route.day === today));
+  if (!list.length) return '';
+  return `<div class="sec"><span>Uložené cesty</span><small>Jedním klepnutím</small></div>
+  <div class="routes">${list.map(p => {
+    const r = p.route, isToday = r.day === today, ms = members();
+    const people = [r.driver, ...r.stops].filter(id => ms.some(m => m.id === id)).map(id => M(id));
+    return `<div class="route-card${isToday ? ' today-route' : ''}">
+      <div class="rc-top"><b>${esc(p.label)}</b>${routeWhen(r) ? `<span class="tag${isToday ? ' you' : ''}">${esc(routeWhen(r))}</span>` : ''}</div>
+      <div class="rc-path">${people.map((m, i) => `${i ? '<i aria-hidden="true">→</i>' : ''}${av(m)}`).join('')}<i aria-hidden="true">→</i><span class="rc-end" aria-hidden="true">🏁</span></div>
+      <small>${esc(people.map(m => m.name).join(' → '))} → ${esc(shortLabel(p.place.label))}</small>
+      <div class="rc-acts"><button class="btn sm accent" data-act="route-go" data-id="${p.id}" data-dir="to" type="button">🚗 Tam</button>
+        <button class="btn sm soft" data-act="route-go" data-id="${p.id}" data-dir="back" type="button">🏠 Zpět – rozvoz</button></div>
+    </div>`;
+  }).join('')}</div>`;
 }
 
 /* ---------- "Drive everybody home?" card after a trip ---------- */
@@ -860,24 +923,36 @@ function tripBarsHtml() {
     }
     const old = Date.now() - t.ts > 12 * 3600e3;
     const loc = locOf(t.id), driving = myDriveTrip()?.id === t.id;
+    const drives = myTrips().has(t.id) || (!!me && t.driver === me);
     const live = driving ? locOwnLine() : loc ? `<div class="tb-loc">${locLine(t, loc)}</div>` : '';
     const where = !driving && loc ? `<button class="btn sm accent" data-act="loc-view" data-id="${t.id}" type="button">🗺 Kde je?</button>` : '';
-    const sub = t.legs && pickLeft
-      ? `Další zastávka: <b>${esc(next.name)}</b>${mine}`
+    const showNext = pickLeft && (t.legs || drives || t.leg > 0);
+    const waitsForMe = !!me && t.here?.id === me && Date.now() - t.here.at < HERE_FRESH;
+    const sub = waitsForMe ? `🚗 <b>${esc(d.name)} na tebe čeká!</b>`
+      : showNext ? `Další zastávka: <b>${esc(next.name)}</b>${mine}`
       : `${summary} · ${t.ret ? 'doma' : 'v cíli'} kolem ${hm(t.dep + t.mins * 60e3)}${mine}`;
-    // stop by stop: on the phone that drives, one tap marks the stop and opens the navigation to the next one
+    // stop by stop: on the phone that drives, "I'm here" rings the person; one tap marks the stop and moves on to the next one
     const done = t.ret ? 'Vysazeno' : 'Vyzvednuto';
-    const nextBtn = !(t.legs && pickLeft) ? ''
-      : myTrips().has(t.id)
-        ? `<a class="btn sm glass" href="${esc(navUrl({ ...t, leg: t.leg + 1 }))}" target="_blank" rel="noopener noreferrer" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}">✓ ${done} – jet dál</a>`
-        : `<button class="btn sm glass" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}" type="button">✓ ${done}: ${esc(next.name)}</button>`;
-    return `<section class="trip-bar" aria-label="Probíhající jízda">
+    const cur = pickLeft ? t.stops[t.leg] : null;
+    const pinged = cur && t.here?.id === cur.id;
+    const hereBtn = drives && cur && !t.ret && !pinged
+      ? `<button class="btn sm accent" data-act="here" data-id="${t.id}" data-stop="${cur.id}" type="button">📣 Jsem tu – ${esc(next.name)}</button>` : '';
+    const hereLine = drives && pinged ? `<div class="tb-loc">📣 ${esc(next.name)} ví, že čekáš (${agoText(Date.now() - t.here.at)}). Až nastoupí, klepni na ✓.</div>` : '';
+    const nextBtn = !pickLeft ? ''
+      : drives
+        ? (t.legs
+          ? `<a class="btn sm ${pinged || t.ret ? 'accent' : 'glass'}" href="${esc(navUrl({ ...t, leg: t.leg + 1 }))}" target="_blank" rel="noopener noreferrer" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}">✓ ${done} – jet dál</a>`
+          : `<button class="btn sm ${pinged || t.ret ? 'accent' : 'glass'}" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}" type="button">✓ ${t.ret ? 'Vysazen(a)' : 'Nastoupil(a)'}: ${esc(next.name)}</button>`)
+        : t.legs ? `<button class="btn sm glass" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}" type="button">✓ ${done}: ${esc(next.name)}</button>` : '';
+    return `<section class="trip-bar${waitsForMe ? ' waiting' : ''}" aria-label="Probíhající jízda">
       <div class="tb-top"><span class="tb-lbl">${old ? '⏰ Jízda pořád běží' : t.ret ? '🏠 Rozvoz probíhá' : '🚗 Jízda probíhá'}</span><small>${esc(dateLabel(t.ts))}</small></div>
       <b class="tb-title">${esc(d.name)}${youTag(t.driver)} → ${esc(t.label)}</b>
       <small class="tb-sub">${sub}</small>
+      ${hereLine}
       ${live}
       <div class="tb-acts">
-        ${where || navLink('accent', 'Navigovat', 'trip-nav')}
+        ${hereBtn}
+        ${where || navLink(hereBtn ? 'glass' : 'accent', 'Navigovat', 'trip-nav')}
         ${nextBtn}
         <button class="btn sm light" data-act="trip-done" data-id="${t.id}" type="button">🏁 ${t.ret ? 'Hotovo' : 'Dojeli jsme'}</button>
         ${share}${cancel}
@@ -892,6 +967,7 @@ function finishTrip(id, auto) {
   if (locOf(id)) del('loc:' + id);
   if (doc.ret && !doc.log) {
     del('t:' + id); rememberTrip(id, false); render();
+    celebrate('done', 'Rozvoz hotový');
     return toast(`🏠 ${auto ? 'Jsi doma – ' : ''}rozvoz hotový. Cesta zpět už je v bilanci.`, { label: 'Vrátit', run: () => { put('t:' + id, doc); rememberTrip(id, true); render(); } });
   }
   rememberReturn(doc);
@@ -901,6 +977,7 @@ function finishTrip(id, auto) {
   rememberTrip(id, false);
   if (committed().has(doc.driver)) put('c:' + doc.driver, { on: false });
   render();
+  celebrate('done', `${km} km zapsáno`);
   toast(`🏁 ${auto ? 'Jste v cíli – jízda zapsána' : 'Jízda zapsána'} (${km} km).`, {
     label: 'Vrátit', run: () => { del('r:' + id); put('t:' + id, doc); rememberTrip(id, true); render(); }
   });
@@ -933,8 +1010,9 @@ function openNextStop(id, arrived) {
   const nav = (trip, cls, act, label) => `<a class="btn ${cls} block" href="${esc(navUrl(trip))}" target="_blank" rel="noopener noreferrer" data-act="${act}" data-id="${t.id}" data-leg="${t.leg}">${label}</a>`;
   const line = n => `<p class="hint lead">${n.stop ? 'Další zastávka' : t.ret ? 'Teď už jen domů' : 'Teď už jen do cíle'}: <b>${esc(n.name)}</b>${n.at > Date.now() ? ` · podle plánu ${hm(n.at)}` : ''}</p>`;
   if (arrived) { // GPS saw us at the stop and the leg has already moved on
-    const prev = M(t.stops[t.leg - 1].id).name;
+    const ps = t.stops[t.leg - 1], prev = M(ps.id).name;
     openSheetShell(`${sheetHead(`✓ ${done}: ${prev}`)}
+      ${!t.ret && t.here?.id === ps.id ? `<p class="hint ok">📣 ${esc(prev)} dostal(a) zprávu, že jsi na místě.</p>` : ''}
       ${line(legTarget(t, t.leg))}
       <div class="next-acts">
         ${nav(t, 'primary', 'next-go', `▶ Navigovat dál · ${app}`)}
@@ -942,11 +1020,12 @@ function openNextStop(id, arrived) {
       </div>`, 'next');
     return;
   }
-  const cur = M(t.stops[t.leg].id).name;
+  const cs = t.stops[t.leg], cur = M(cs.id).name;
   openSheetShell(`${sheetHead(t.ret ? `Je ${cur} doma?` : `Je ${cur} v autě?`)}
     ${line(legTarget(t, t.leg + 1))}
     <div class="next-acts">
       ${nav({ ...t, leg: t.leg + 1 }, 'primary', 'trip-next', `✓ Ano – navigovat dál · ${app}`)}
+      ${!t.ret && t.here?.id !== cs.id ? `<button class="btn outline block" data-act="here" data-id="${t.id}" data-stop="${cs.id}" type="button">📣 Ještě ne – dát vědět, že jsem tu</button>` : ''}
       ${nav(t, 'outline', 'next-go', 'Ještě ne – zpátky do navigace')}
     </div>`, 'next');
 }
@@ -966,7 +1045,8 @@ async function checkArrival(away = 0) {
       if (t.legs && t.leg < t.stops.length) {
         const s = t.stops[t.leg];
         if (pos && Date.now() - legSince(t) >= 60e3 && haversine(pos, s) <= 250) {
-          advanceLeg(t.id);
+          const moved = advanceLeg(t.id);
+          if (moved && !t.ret && t.here?.id !== s.id) put('t:' + t.id, { ...moved, here: { id: s.id, at: Date.now() } });
           if ((away || sheetKind === 'next') && !other) return openNextStop(t.id, true);
           render();
           toast(`✓ ${t.ret ? 'Vysazeno' : 'Vyzvednuto'}: ${M(s.id).name}. Navigace na další zastávku je připravená.`);
@@ -1067,6 +1147,8 @@ async function onLocFix(p) {
     const last = t.stops.reduce((k, s, i) => (done.has(s.id) ? i : k), -1);
     t.stops.forEach((s, i) => { if (i < last) done.add(s.id); });
     const left = t.stops.filter(s => !done.has(s.id));
+    const reached = !t.ret && t.stops.find(s => haversine(pos, s) <= 150 && !(prev?.done || []).includes(s.id) && t.here?.id !== s.id);
+    if (reached) { const doc = grp().docs['t:' + t.id]?.d; if (doc) put('t:' + t.id, { ...doc, here: { id: reached.id, at: now } }); }
     let arr = prev?.arr || {}, etaAt = prev?.etaAt || 0;
     if (now - etaAt > LOC_ROUTE_EVERY || moved > 2000 || left.length !== t.stops.length - (prev?.done || []).length) {
       try {
@@ -1293,6 +1375,61 @@ const mapActions = {
     toast('↩︎ Vráceno – zastávka pořád čeká.');
   },
   'trip-done': t => finishTrip(t.dataset.id, false),
+  'here': t => {
+    const id = t.dataset.id, doc = grp().docs['t:' + id]?.d, sid = t.dataset.stop;
+    if (!doc || !doc.stops.some(s => s.id === sid)) return;
+    put('t:' + id, { ...doc, here: { id: sid, at: Date.now() } });
+    scheduleSync(0);
+    if (sheetKind === 'next') closeSheet();
+    render(); sfx.pop(); buzz(25);
+    const m = M(sid), dn = M(doc.driver).name;
+    toast(`📣 ${m.name} to uvidí v appce – zazvoní mu telefon, pokud má WhoDrives otevřené.`, m.phone ? {
+      label: 'Poslat i SMS', run: () => { location.href = smsHref(m.phone, `🚗 Jsem před domem, můžeš jít ven. (${dn}, WhoDrives)`); }
+    } : undefined);
+  },
+  'route-forget': t => {
+    const p = presets().find(x => x.id === t.dataset.id);
+    if (!p?.route || !confirm(`Zapomenout zastávky u „${p.label}“? Trasa zůstane mezi oblíbenými.`)) return;
+    const { route, id, k, ...rest } = p;
+    put('pr:' + p.id, rest); closeSheet(); render(); toast('Zastávky zapomenuté.');
+  },
+  'tp-unfix': () => { if (!tp) return; tp.fixed = null; tp.route = null; planSoon(0); },
+  'tp-saveroute': () => {
+    if (!tp) return;
+    tp.saving = !tp.saving; renderTripSheet();
+    if (tp.saving) requestAnimationFrame(() => { const el = document.getElementById('rtName'); el?.scrollIntoView({ block: 'center', behavior: 'smooth' }); });
+  },
+  'route-save': () => {
+    if (!tp?.res || tp.car2) return;
+    const label = (document.getElementById('rtName')?.value || '').trim().slice(0, 40);
+    if (!label) return fieldError('rtName', 'Pojmenuj cestu, třeba „Trénink čtvrtek“.');
+    const back = tp.dir === 'back';
+    const picked = back ? [...tp.res.order].reverse() : tp.res.order; // saved as the way there
+    const stops = [...picked, ...tp.riders.filter(id => id !== tp.driver && !picked.includes(id))];
+    const when = routeWhenForm('rt');
+    const dest = tp.dest; // the event place (there: the destination, back: where we leave from)
+    const old = tp.dest?.preset ? presets().find(p => p.id === tp.dest.preset) : null;
+    const reuse = old && (!old.route || old.route.driver === tp.driver); // same place, same driver: update it instead of a twin
+    const key = reuse ? 'pr:' + old.id : 'pr:' + rid();
+    put(key, { label, km: reuse ? old.km : Math.max(1, Math.round(tp.res.km * 2)), order: reuse ? old.order : Date.now(),
+      place: { label: dest.preset ? (old?.place?.label || dest.label) : dest.label, lat: dest.lat, lon: dest.lon }, route: { driver: tp.driver, stops, ...when } });
+    tp.saving = false; tp.fixed = back ? [...stops].reverse() : stops; tp.route = { label };
+    renderTripSheet(); sfx.pop();
+    toast(`⭐ Cesta „${label}“ je uložená – najdeš ji na Přehledu, tam i zpět.`);
+  },
+  'route-go': t => {
+    const p = presets().find(x => x.id === t.dataset.id);
+    if (!p?.route || !p.place) return;
+    const r = p.route, ms = members(), ok = id => ms.some(m => m.id === id);
+    const stops = r.stops.filter(ok), dir = t.dataset.dir === 'back' ? 'back' : 'to';
+    let at = null;
+    if (r.time && dir === 'to' && r.day === new Date().getDay()) {
+      const [h, mi] = r.time.split(':').map(Number), d = new Date(); d.setHours(h, mi, 0, 0);
+      if (isFuture(d.getTime())) at = d.getTime();
+    }
+    openTripSheet({ dir, driver: ok(r.driver) ? r.driver : undefined, riders: stops, dest: { ...p.place, label: p.label, preset: p.id },
+      fixed: dir === 'back' ? [...stops].reverse() : stops, route: { label: p.label }, at });
+  },
   'loc-view': t => openLocSheet(t.dataset.id),
   'loc-off': () => {
     setLocPref(false);

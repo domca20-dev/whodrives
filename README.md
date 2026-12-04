@@ -11,6 +11,7 @@ Kdo dnes řídí? Férové střídání aut v partě podle ujetých kilometrů. 
 | `app.js` | logika, ukládání, synchronizace |
 | `qr.js` | generátor QR kódu (běží lokálně, účet ani částka neopouští telefon) |
 | `maps.js` | adresy, nejrychlejší pořadí vyzvednutí, odkazy do navigací, automatický zápis jízdy |
+| `fun.js` | zvuky a efekty (🔥, ✓), „Jsem tu“ pro čekající, měsíční shrnutí (taxikář a passenger princess měsíce), náhled Wrapped, pozvánka QR kódem, přidání na plochu |
 | `config.js` | adresa a veřejný klíč Supabase (prázdné = jen lokální režim) |
 | `sw.js`, `manifest.webmanifest`, ikony | instalace na plochu a offline režim |
 | `supabase/schema.sql` | databáze pro sdílení skupin |
