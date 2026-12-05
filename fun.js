@@ -322,7 +322,7 @@ function monthBars(months) {
   const max = Math.max(1, ...months), now = new Date();
   return `<div class="wr-bars-chart" aria-hidden="true">${months.map((v, i) => `<span class="${v === max && v > 0 ? 'peak' : ''}${wrYear() === now.getFullYear() && i > now.getMonth() ? ' future' : ''}"><i style="height:${Math.max(4, v / max * 100)}%"></i><small>${MONTHS[i].slice(0, 2)}</small></span>`).join('')}</div>`;
 }
-const bigAv = m => `<span class="av wr-av" style="background:${esc(m.color)}">${esc(m.name[0])}</span>`;
+const bigAv = m => av(m, 'wr-av');
 
 function groupSlides(y) {
   const st = yearStats(y), t = esc(settings().title);

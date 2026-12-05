@@ -1006,3 +1006,15 @@ a.btn { display: block; text-align: center; text-decoration: none; }
 .badge-i small { font-size: .72rem; color: var(--muted); font-weight: 700; }
 .bp { width: 100%; height: 6px; border-radius: 3px; background: var(--chip); overflow: hidden; }
 .bp i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+
+/* ---------- Profile photos ---------- */
+.av.ph { padding: 0; overflow: hidden; }
+.av.ph img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 50%; }
+.av.xl { width: 64px; height: 64px; font-size: 1.6rem; }
+.photo-fld { display: flex; align-items: center; gap: 14px; margin: 4px 0 14px; }
+.photo-txt { min-width: 0; }
+.photo-txt b { display: block; font-size: .92rem; }
+.photo-txt small { display: block; color: var(--muted); font-size: .78rem; line-height: 1.3; margin-top: 2px; }
+.photo-acts { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.photo-pick { position: relative; overflow: hidden; cursor: pointer; }
+.photo-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }

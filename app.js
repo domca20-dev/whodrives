@@ -120,7 +120,17 @@ const cleanRiders = (list, driver) => {
   if (!riders.includes(driver)) riders.unshift(driver);
   return riders;
 };
-const NAVS = ['mapy', 'google', 'apple', 'waze'];
+const NAVS = ['mapy', 'google', 'apple', 'waze', 'none']; // none: no navigation app, the driver knows the way
+/* A profile photo travels inside the member card (encrypted like the rest), so it has to be tiny:
+   a ~64 px picture, and the whole card must still fit the server's 4 KB limit after encryption. */
+const PHOTO_RE = /^data:image\/(webp|jpeg);base64,[A-Za-z0-9+/]+=*$/, PHOTO_MAX = 2000, MEMBER_MAX = 2850;
+const withPhoto = (o, photo) => {
+  if (typeof photo === 'string' && photo.length <= PHOTO_MAX && PHOTO_RE.test(photo)) {
+    o.photo = photo;
+    if (JSON.stringify(o).length > MEMBER_MAX) delete o.photo; // never let a picture break the sync of the whole group
+  }
+  return o;
+};
 
 function cleanDoc(key, d) {
   if (!d || typeof d !== 'object') return null;
@@ -134,7 +144,7 @@ function cleanDoc(key, d) {
       const name = str(d.name, 30);
       if (!name) return null;
       const iban = str(d.iban, 34).toUpperCase();
-      return withContact(withPlace({ name, color: /^#[0-9a-fA-F]{6}$/.test(d.color) ? d.color : '#475569', car: !!d.car, iban: ibanValid(iban) ? iban : '', order: n(d.order, 0, 1e13, 0), seats: Math.round(n(d.seats, 2, 9, 5)) }, d.place), d);
+      return withPhoto(withContact(withPlace({ name, color: /^#[0-9a-fA-F]{6}$/.test(d.color) ? d.color : '#475569', car: !!d.car, iban: ibanValid(iban) ? iban : '', order: n(d.order, 0, 1e13, 0), seats: Math.round(n(d.seats, 2, 9, 5)) }, d.place), d), d.photo);
     }
     case 'pr': {
       const label = str(d.label, 40);
@@ -271,7 +281,7 @@ function fillMeFromProfile(g, pf = readProfile()) {
   const id = meId(g), m = id && g.docs['m:' + id]?.d;
   if (!m || !addrAllowed(g)) return;
   const add = {};
-  for (const k of ['phone', 'email', 'iban']) if (!m[k] && pf[k]) add[k] = pf[k];
+  for (const k of ['phone', 'email', 'iban', 'photo']) if (!m[k] && pf[k]) add[k] = pf[k];
   if (!m.place && pf.place && MAPY_ON) add.place = pf.place;
   if (Object.keys(add).length) put('m:' + id, { ...m, ...add }, g);
 }
@@ -397,8 +407,8 @@ function createGroup({ title, kind, myName, myCar, profile = {} }) {
   const ord = Date.now();
   g.docs.settings = { d: cleanDoc('settings', { title, kind, rates: DEFAULT_RATES }), dirty: true };
   const myId = rid();
-  const { phone, email, iban, place, seats } = profile; // remembered on this phone; new shared groups are encrypted
-  g.docs['m:' + myId] = { d: cleanDoc('m:x', { name: myName, color: PALETTE[0], car: myCar, order: ord, phone, email, iban, place, seats }), dirty: true };
+  const { phone, email, iban, place, seats, photo } = profile; // remembered on this phone; new shared groups are encrypted
+  g.docs['m:' + myId] = { d: cleanDoc('m:x', { name: myName, color: PALETTE[0], car: myCar, order: ord, phone, email, iban, place, seats, photo }), dirty: true };
   store.current = g.id;
   setMe(myId, g);
   persist(); scheduleSync();
@@ -645,7 +655,9 @@ async function qrPng(svgText, caption) {
    Views
    ===================================================================== */
 let tab = 'home';
-const av = (m, cls = '') => `<span class="av ${cls}" style="background:${esc(m.color)}" aria-hidden="true">${esc(m.name[0])}</span>`;
+const av = (m, cls = '') => m.photo
+  ? `<span class="av ph ${cls}" style="background:${esc(m.color)}" aria-hidden="true"><img src="${esc(m.photo)}" alt=""></span>`
+  : `<span class="av ${cls}" style="background:${esc(m.color)}" aria-hidden="true">${esc((m.name || '?')[0])}</span>`;
 
 function renderHeader() {
   const g = grp();
@@ -1463,7 +1475,14 @@ function openSettingsSheet(first = false) {
 /** Name, phone, e-mail, address, car and account: the same fields for a member card and for your own details. */
 function personFieldsHtml(v, { me, priv, maps }) {
   const ac = a => (me ? a : 'off');
+  photoDraft = priv ? (v.photo || '') : undefined;
   return `
+    ${priv ? `<div class="photo-fld" id="photoFld" data-color="${esc(v.color || PALETTE[0])}">
+      <span id="photoPrev">${av({ name: v.name || '?', color: v.color || PALETTE[0], photo: v.photo }, 'xl')}</span>
+      <div class="photo-txt"><b>Profilovka</b><small>${me ? 'Ať tě parta pozná na první pohled.' : 'Ať ho parta pozná na první pohled.'} Uvidí ji jen lidé ve skupině.</small>
+        <div class="photo-acts"><label class="btn sm outline photo-pick">📷 ${v.photo ? 'Změnit' : 'Vybrat fotku'}<input type="file" id="fPhoto" accept="image/*"></label>
+        <button class="link-btn muted" data-act="photo-clear" type="button" ${v.photo ? '' : 'hidden'}>Odebrat</button></div></div>
+    </div>` : ''}
     <label class="fld"><span>${me ? 'Tvoje jméno' : 'Jméno'}</span><input class="inp" id="fName" maxlength="30" autocomplete="${ac('given-name')}" placeholder="např. Michal" value="${esc(v.name || '')}" ${v.name ? '' : 'autofocus'}></label>
     ${priv ? `<label class="fld"><span>Telefon</span>
       <input class="inp" id="fPhone" type="tel" inputmode="tel" autocomplete="${ac('tel')}" maxlength="20" placeholder="777 123 456" value="${esc(phoneLocal(v.phone))}">
@@ -1528,7 +1547,7 @@ async function readPersonForm(btn, { me, priv, maps, others = [] }) {
       placeLater = true; // Mapy.com doesn't answer right now: don't lock anyone out, ask again next time
     }
   }
-  return { name, phone: ph.phone, email, iban: acc.iban || '', car: checked('fCar'), seats: +val('fSeats') || 5, place, placeLater };
+  return { name, phone: ph.phone, email, iban: acc.iban || '', car: checked('fCar'), seats: +val('fSeats') || 5, place, placeLater, photo: photoDraft };
 }
 
 /**
@@ -1546,8 +1565,8 @@ function openMemberSheet(id, { me = false, gate = false } = {}) {
   const title = me ? (m ? 'Tvoje údaje' : 'Přidej se do party') : (m ? 'Upravit člena' : 'Nový člen');
   openSheetShell(`${sheetHead(title, !gate)}
     ${me ? `<p class="hint lead">Vyplň jednou – tenhle telefon si údaje zapamatuje a v dalších skupinách je doplní sám. Uvidí je jen lidé ve skupině${priv ? ' a jsou šifrované' : ''}.</p>` : ''}
-    ${personFieldsHtml({ name: m?.name || pf.name || '', phone: v('phone'), email: v('email'), place: v('place'), iban: v('iban'),
-      car: m ? m.car : pf.car !== false, seats: m?.seats || pf.seats || 5 }, { me, priv, maps: mapsReady() })}
+    ${personFieldsHtml({ name: m?.name || pf.name || '', phone: v('phone'), email: v('email'), place: v('place'), iban: v('iban'), photo: v('photo'),
+      color: m?.color, car: m ? m.car : pf.car !== false, seats: m?.seats || pf.seats || 5 }, { me, priv, maps: mapsReady() })}
     <div class="sheet-acts">
       ${me ? (gate ? '' : '<button class="btn soft" data-act="close-modal" type="button">Zavřít</button>')
         : m ? `<button class="btn danger" data-act="delete-member" data-id="${m.id}" type="button">Odebrat</button>` : `<button class="btn soft" data-act="close-modal" type="button">Zrušit</button>`}
@@ -1557,6 +1576,51 @@ function openMemberSheet(id, { me = false, gate = false } = {}) {
     ${me && !m && gate ? '<button class="link-btn center" data-act="me-change" type="button">← Zpět na seznam party</button>' : ''}
     ${me && !gate && Object.keys(pf).length ? `<button class="link-btn center muted" data-act="profile-forget" type="button">Zapomenout moje údaje v tomhle telefonu</button>` : ''}`, me ? 'me' : 'member');
   lockSheet(gate);
+}
+
+/* ---------- Profile photo: cropped to a square and shrunk on the phone, never uploaded anywhere else ---------- */
+let photoDraft; // undefined = no photo field shown, '' = none, data URL = the picture
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('img')); };
+    img.src = url;
+  });
+}
+async function shrinkPhoto(file) {
+  const img = await loadImage(file);
+  const w = img.naturalWidth, h = img.naturalHeight, s = Math.min(w, h);
+  if (!s) throw new Error('img');
+  const sx = (w - s) / 2, sy = (h - s) * 0.3; // portraits: faces sit in the upper part
+  const c = document.createElement('canvas'), ctx = c.getContext('2d');
+  for (const size of [88, 72, 64, 56, 48]) {
+    c.width = c.height = size;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, size, size); // transparent PNGs get a white background in JPEG
+    ctx.drawImage(img, sx, sy, s, s, 0, 0, size, size);
+    for (const q of [0.72, 0.55, 0.4]) {
+      let url = c.toDataURL('image/webp', q);
+      if (!url.startsWith('data:image/webp')) url = c.toDataURL('image/jpeg', q); // Safari can't write WebP
+      if (url.length <= PHOTO_MAX && PHOTO_RE.test(url)) return url;
+    }
+  }
+  throw new Error('big');
+}
+function refreshPhotoPrev() {
+  const box = document.getElementById('photoFld'), prev = document.getElementById('photoPrev');
+  if (!box || !prev) return;
+  prev.innerHTML = av({ name: val('fName').trim() || '?', color: box.dataset.color, photo: photoDraft }, 'xl');
+  box.querySelector('.photo-pick').firstChild.textContent = photoDraft ? '📷 Změnit' : '📷 Vybrat fotku';
+  box.querySelector('[data-act="photo-clear"]').hidden = !photoDraft;
+}
+async function photoPicked(input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  if (!/^image\//.test(file.type || 'image/')) return toast('Tohle není obrázek.');
+  try { photoDraft = await shrinkPhoto(file); refreshPhotoPrev(); }
+  catch (e) { toast('Tenhle obrázek se nepodařilo načíst – zkus jinou fotku.'); }
 }
 
 /** Your own details without any group yet (first open of the app): kept on this phone, copied into each group you join. */
@@ -1775,14 +1839,16 @@ const actions = {
     const place = maps ? f.place : old?.place || null; // keep the stored address when the field wasn't shown
     const newId = id || rid();
     const doc = { name: f.name, car: f.car, iban: f.iban, color, order: old ? old.order : Date.now(), place, seats: f.seats };
-    if (priv) { if (f.phone) doc.phone = f.phone; if (f.email) doc.email = f.email; }
+    if (priv) { if (f.phone) doc.phone = f.phone; if (f.email) doc.email = f.email; if (f.photo) doc.photo = f.photo; }
+    else if (old?.photo) doc.photo = old.photo;
     put('m:' + newId, doc);
+    if (priv && f.photo && !grp().docs['m:' + newId]?.d?.photo) toast('Fotka se do karty nevešla – zkus jinou.');
     const wasQr = qrCtx;
     if (me) {
       setMe(newId);
       // remember on this phone for the next group; keep what this group doesn't hold (e.g. address in an unencrypted group)
       const pf = readProfile();
-      saveProfile({ ...pf, name: f.name, car: f.car, seats: f.seats, iban: f.iban, ...(priv ? { phone: f.phone, email: f.email } : {}), ...(maps && !f.placeLater ? { place: f.place } : {}) });
+      saveProfile({ ...pf, name: f.name, car: f.car, seats: f.seats, iban: f.iban, ...(priv ? { phone: f.phone, email: f.email, photo: f.photo || '' } : {}), ...(maps && !f.placeLater ? { place: f.place } : {}) });
     }
     sheetLock = false; closeSheet(); render();
     toast(me ? `👋 Ahoj, ${f.name}! ${f.placeLater ? 'Adresu teď Mapy.com neověří – doplníš ji příště.' : 'Údaje jsou uložené.'}` : old ? '✓ Uloženo' : `✓ ${f.name} je ve skupině.`);
@@ -1793,7 +1859,7 @@ const actions = {
     const f = await readPersonForm(t, { me: true, priv: true, maps: MAPY_ON });
     if (!f) return;
     const pf = readProfile();
-    saveProfile({ ...pf, name: f.name, phone: f.phone, email: f.email, car: f.car, seats: f.seats, iban: f.iban, ...(f.placeLater ? {} : { place: f.place }) });
+    saveProfile({ ...pf, name: f.name, phone: f.phone, email: f.email, car: f.car, seats: f.seats, iban: f.iban, photo: f.photo || '', ...(f.placeLater ? {} : { place: f.place }) });
     sheetLock = false; closeSheet(); render();
     toast(`👋 Ahoj, ${f.name}! ${f.placeLater ? 'Adresu teď Mapy.com neověří – doplníš ji příště.' : 'Údaje jsou uložené.'}`);
   },
@@ -1922,6 +1988,7 @@ const actions = {
   },
   // picked yourself → straight to your details (prefilled from this phone); identity is kept even if you skip them
   'set-me': t => { const gate = sheetLock; setMe(t.dataset.id); render(); openMemberSheet(t.dataset.id, { me: true, gate }); },
+  'photo-clear': () => { photoDraft = ''; refreshPhotoPrev(); },
   'me-skip': () => { const m = readMap(ME_SKIP); m[grp().id] = 1; writeMap(ME_SKIP, m); closeSheet(); render(); },
   'me-new': () => openMemberSheet(null, { me: true, gate: sheetLock }),
   'me-change': () => openWelcome({ change: true, gate: sheetLock }),
@@ -2017,7 +2084,10 @@ document.addEventListener('input', e => {
   if (e.target.id === 'dateIn' && /^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) draft.date = e.target.value > ymd() ? ymd() : e.target.value;
 });
 // time pickers: react when the picker is closed (iOS fires "change" then), not on every spin
-document.addEventListener('change', e => { if (e.target.id === 'tpTime') tripTimeInput(e.target); });
+document.addEventListener('change', e => {
+  if (e.target.id === 'tpTime') tripTimeInput(e.target);
+  if (e.target.id === 'fPhoto') photoPicked(e.target);
+});
 document.addEventListener('focusout', e => { if (e.target.id === 'kmIn' && draft && draft.km) e.target.value = draft.km; });
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.dataset?.place) { e.preventDefault(); placeEnter(e.target); return; }

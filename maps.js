@@ -10,7 +10,8 @@
    ===================================================================== */
 
 const MAPY_API = 'https://api.mapy.com/v1';
-const NAV_NAMES = { mapy: 'Mapy.com', google: 'Google Maps', apple: 'Apple Mapy', waze: 'Waze' };
+const NAV_NAMES = { mapy: 'Mapy.com', google: 'Google Maps', apple: 'Apple Mapy', waze: 'Waze', none: 'bez navigace' };
+const NAV_APPS = ['mapy', 'google', 'apple', 'waze']; // maps.js loads before app.js (NAVS)
 const CZ_BBOX = '12.09,48.55,18.86,51.06';
 const MAX_PICKUPS = 8;
 
@@ -280,8 +281,13 @@ function navUrl(trip) {
     }
   }
 }
-/** Waze can't take stops at all and Google Maps only ~3 on phones → go stop by stop. */
-const needsLegs = (nav, stops) => nav === 'waze' || (nav === 'google' && stops > 3);
+/** Waze can't take stops at all and Google Maps only ~3 on phones → go stop by stop.
+    Without a navigation app it is stop by stop too: the driver taps who got in, WhoDrives keeps the times. */
+const needsLegs = (nav, stops) => nav === 'none' ? stops > 0 : nav === 'waze' || (nav === 'google' && stops > 3);
+/** A button that moves the trip on: a link into the navigation app, or a plain button when driving without one. */
+const legLink = (t, cls, act, label, leg = t.leg) => t.nav === 'none'
+  ? `<button class="btn ${cls}" data-act="${act}" data-id="${t.id}" data-leg="${leg}" type="button">${label}</button>`
+  : `<a class="btn ${cls}" href="${esc(navUrl(t))}" target="_blank" rel="noopener noreferrer" data-act="${act}" data-id="${t.id}" data-leg="${leg}">${label}</a>`;
 
 /* ---------- Location ---------- */
 let geoPerm = 'unknown';
@@ -455,6 +461,7 @@ const placeValue = (fid, fallback) => (mapsReady() ? placeState[fid] || null : f
    Optional second car (tp.car2) when everybody doesn't fit into one. */
 let tp = null, tpTimer = null, tpSeq = 0;
 const navPref = () => { try { const v = localStorage.getItem('whodrives-plus.nav'); return NAVS.includes(v) ? v : 'mapy'; } catch (e) { return 'mapy'; } };
+const navAppPref = () => { try { const v = localStorage.getItem('whodrives-plus.navApp'); return NAV_APPS.includes(v) ? v : 'mapy'; } catch (e) { return 'mapy'; } };
 const shortLabel = s => String(s || '').split(',')[0];
 const seatsOf = id => M(id).seats || 5;
 /** Departure time chosen in the planner (ms). */
@@ -648,7 +655,6 @@ function renderTripSheet() {
   const ready = tp.res && !tp.busy && !tp.err && (tp.riders.length >= 2 || tp.car2) && !needTime && !over && (!tp.car2 || tp.res2);
   const n = tp.riders.length - 1 + (tp.car2 ? tp.car2.riders.length : 0);
   const canLoc = !!grp()?.secret && addrAllowed() && (!meId() || meId() === tp.driver);
-  const startHere = canLoc && locPref() ? `<button class="link-btn center" data-act="start-here" type="button">Znám cestu – vyrazit bez navigace, ať parta vidí polohu živě</button>` : '';
   const sendBlock = `<button class="btn outline block" style="margin-top:8px" data-act="tp-share" type="button" aria-expanded="${!!tp.send}">📣 ${tp.send ? 'Skrýt posílání časů' : 'Poslat partě časy'}</button>
     ${tp.send && ready ? sendPanelHtml(tpTrips()) : ''}`;
   const placeBlock = `
@@ -709,11 +715,16 @@ function renderTripSheet() {
   ${tripResultHtml()}
   ${ready && !tp.car2 ? saveRouteHtml() : ''}
 
-  <div class="sec">Navigovat v</div>
-  <div class="seg" role="radiogroup" aria-label="Navigace">${NAVS.map(k => `
+  <div class="sec">Navigace</div>
+  <div class="tog"><div id="lblNoNav"><b>🧠 Bez navigace – znám cestu</b><small>Žádná mapová appka. Jedeš svojí naučenou nejrychlejší cestou, appka ji počítá na pozadí.</small></div>
+    <button class="sw2" data-tp="nonav" role="switch" aria-checked="${tp.nav === 'none'}" aria-labelledby="lblNoNav" type="button"></button></div>
+  ${tp.nav === 'none' ? `<span class="hint">${tp.res && tp.res.order.length
+    ? `U každého jen klepni <b>✓ ${back ? 'Vysazen(a)' : 'Nastoupil(a)'}</b> – časy dalších zastávek se podle toho posunou a parta je vidí v appce. Kilometry se zapíšou podle nejrychlejší trasy.`
+    : 'Kilometry se zapíšou podle nejrychlejší trasy. V cíli klepni na „Dojeli jsme“.'}${canLoc && locPref() ? ' WhoDrives zůstane na obrazovce, takže parta uvidí i tvoji polohu živě.' : ''}</span>` : `
+  <div class="seg" role="radiogroup" aria-label="Navigovat v">${NAV_APPS.map(k => `
     <button class="${tp.nav === k ? 'on' : ''}" data-tp="nav" data-v="${k}" type="button" role="radio" aria-checked="${tp.nav === k}">${NAV_NAMES[k]}</button>`).join('')}
-  </div>
-  ${tp.res && tp.res.order.length && needsLegs(tp.nav, tp.res.order.length) ? `<span class="hint">${tp.nav === 'waze'
+  </div>`}
+  ${tp.nav !== 'none' && tp.res && tp.res.order.length && needsLegs(tp.nav, tp.res.order.length) ? `<span class="hint">${tp.nav === 'waze'
     ? 'Waze si zastávky z odkazu nevezme (a v appce jde přidat jen jedna). Povedu tě proto po zastávkách'
     : 'Google Maps v mobilu zvládnou jen 3 zastávky. Povedu tě proto po zastávkách'}: po každé zastávce se přepni zpátky do WhoDrives a jedním klepnutím jedeš dál.${tp.nav === 'waze' ? ' Všechny zastávky v jedné navigaci zvládne Mapy.com.' : ''}</span>` : ''}
   ${canLoc ? `<div class="tog" style="margin-top:10px"><div id="lblLoc"><b>📍 Ukázat partě, kde jsem</b><small>Během jízdy uvidí tvoji polohu a kdy u nich budeš. Jen dokud máš WhoDrives otevřené.</small></div>
@@ -724,8 +735,9 @@ function renderTripSheet() {
       ? `<button class="btn primary" style="margin-top:16px" data-act="plan-trip" type="button">📌 Naplánovat na ${esc(dayWord(tpDep()))}${hm(tpDep())}</button>
          ${sendBlock}
          <span class="hint">Jízda se uloží celé partě. Až budete vyrážet, klepni v liště na „Vyrazit“.</span>`
-      : `<a class="btn primary block" style="margin-top:16px" data-act="start-trip" href="${esc(navUrl(buildTrip()))}" target="_blank" rel="noopener noreferrer">▶ ${back ? 'Rozvézt' : 'Vyrazit'} · ${NAV_NAMES[tp.nav]}</a>
-         ${startHere}
+      : `${tp.nav === 'none'
+           ? `<button class="btn primary block" style="margin-top:16px" data-act="start-trip" type="button">▶ ${back ? 'Rozvézt' : 'Vyrazit'} · bez navigace</button>`
+           : `<a class="btn primary block" style="margin-top:16px" data-act="start-trip" href="${esc(navUrl(buildTrip()))}" target="_blank" rel="noopener noreferrer">▶ ${back ? 'Rozvézt' : 'Vyrazit'} · ${NAV_NAMES[tp.nav]}</a>`}
          ${sendBlock}
          ${geoPerm === 'granted' ? `<span class="hint ok">📍 ${back ? 'Doma' : 'Po příjezdu'} stačí otevřít appku – jízda se ukončí sama.</span>`
            : geoDenied() ? geoHelpHtml()
@@ -800,9 +812,12 @@ function tripClick(t) {
     if (tp.when === 'pick') { document.getElementById('tpTime')?.focus(); if (!tp.at) return; }
     return planSoon(0);
   }
-  if (k === 'nav') {
-    tp.nav = t.dataset.v;
-    try { localStorage.setItem('whodrives-plus.nav', tp.nav); } catch (e) {}
+  if (k === 'nav' || k === 'nonav') {
+    tp.nav = k === 'nav' ? t.dataset.v : tp.nav === 'none' ? navAppPref() : 'none';
+    try {
+      localStorage.setItem('whodrives-plus.nav', tp.nav);
+      if (tp.nav !== 'none') localStorage.setItem('whodrives-plus.navApp', tp.nav);
+    } catch (e) {}
     return renderTripSheet();
   }
   planSoon();
@@ -912,13 +927,14 @@ function tripBarsHtml() {
     const share = `<button class="btn sm glass" data-act="trip-share" data-id="${t.id}" type="button" aria-label="Poslat partě časy">📣</button>`;
     const cancel = `<button class="btn sm glass" data-act="trip-cancel" data-id="${t.id}" type="button" aria-label="Zrušit jízdu">✕</button>`;
     const navLink = (cls, label, act) => `<a class="btn sm ${cls}" href="${esc(navUrl(t))}" target="_blank" rel="noopener noreferrer" data-act="${act}" data-id="${t.id}">${label}</a>`;
+    const noNav = t.nav === 'none';
     if (t.planned) {
       const late = Date.now() - t.dep > 12 * 3600e3;
       return `<section class="trip-bar planned" aria-label="Naplánovaná jízda">
         <div class="tb-top"><span class="tb-lbl">${late ? '⏰ Jízda se nekonala?' : t.ret ? '🗓 Naplánovaný rozvoz' : '🗓 Naplánovaná jízda'}</span><small>odjezd ${esc(whenText(t.dep))}</small></div>
         <b class="tb-title">${esc(d.name)}${youTag(t.driver)} → ${esc(t.label)}</b>
         <small class="tb-sub">${summary} · ${t.ret ? 'řidič doma' : 'příjezd'} kolem ${hm(t.dep + t.mins * 60e3)}${mine}</small>
-        <div class="tb-acts">${navLink('accent', '▶ Vyrazit', 'trip-go')}${share}${cancel}</div>
+        <div class="tb-acts">${noNav ? `<button class="btn sm accent" data-act="trip-go" data-id="${t.id}" type="button">▶ Vyrazit</button>` : navLink('accent', '▶ Vyrazit', 'trip-go')}${share}${cancel}</div>
       </section>`;
     }
     const old = Date.now() - t.ts > 12 * 3600e3;
@@ -940,7 +956,9 @@ function tripBarsHtml() {
     const hereLine = drives && pinged ? `<div class="tb-loc">📣 ${esc(next.name)} ví, že čekáš (${agoText(Date.now() - t.here.at)}). Až nastoupí, klepni na ✓.</div>` : '';
     const nextBtn = !pickLeft ? ''
       : drives
-        ? (t.legs
+        ? (noNav
+          ? `<button class="btn sm accent" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}" type="button">✓ ${t.ret ? 'Vysazen(a)' : 'Nastoupil(a)'}: ${esc(next.name)}</button>`
+          : t.legs
           ? `<a class="btn sm ${pinged || t.ret ? 'accent' : 'glass'}" href="${esc(navUrl({ ...t, leg: t.leg + 1 }))}" target="_blank" rel="noopener noreferrer" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}">✓ ${done} – jet dál</a>`
           : `<button class="btn sm ${pinged || t.ret ? 'accent' : 'glass'}" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}" type="button">✓ ${t.ret ? 'Vysazen(a)' : 'Nastoupil(a)'}: ${esc(next.name)}</button>`)
         : t.legs ? `<button class="btn sm glass" data-act="trip-next" data-id="${t.id}" data-leg="${t.leg}" type="button">✓ ${done}: ${esc(next.name)}</button>` : '';
@@ -957,7 +975,7 @@ function tripBarsHtml() {
       ${live}
       <div class="tb-acts">
         ${hereBtn}
-        ${where || navLink(hereBtn ? 'glass' : 'accent', 'Navigovat', 'trip-nav')}
+        ${where || (noNav ? (drives ? navLink('glass', '🗺 Mapa', 'trip-nav') : '') : navLink(hereBtn ? 'glass' : 'accent', 'Navigovat', 'trip-nav'))}
         ${nextBtn}
         <button class="btn sm light" data-act="trip-done" data-id="${t.id}" type="button">🏁 ${t.ret ? 'Hotovo' : 'Dojeli jsme'}</button>
         ${share}${cancel}
@@ -1019,6 +1037,11 @@ function advanceLeg(id, by = 1, from = null) {
   const leg = Math.max(0, Math.min(doc.leg + by, doc.stops.length));
   if (leg === doc.leg) return null;
   const next = { ...doc, leg, legAt: Date.now() };
+  if (by === 1 && !doc.planned) {
+    // what the driver says is the truth: this stop is now, the next ones follow the fastest route from here
+    const s = doc.stops[leg - 1];
+    if (s) next.dep = Math.round(Date.now() - s.eta * 60e3);
+  }
   put('t:' + id, next);
   return next;
 }
@@ -1031,8 +1054,8 @@ function openNextStop(id, arrived) {
   const t = activeTrips().find(x => x.id === id);
   if (!t || !t.legs) return;
   render();
-  const app = NAV_NAMES[t.nav], done = t.ret ? 'Vysazeno' : 'Vyzvednuto';
-  const nav = (trip, cls, act, label) => `<a class="btn ${cls} block" href="${esc(navUrl(trip))}" target="_blank" rel="noopener noreferrer" data-act="${act}" data-id="${t.id}" data-leg="${t.leg}">${label}</a>`;
+  const noNav = t.nav === 'none', app = noNav ? '' : ' · ' + NAV_NAMES[t.nav], done = t.ret ? 'Vysazeno' : 'Vyzvednuto';
+  const nav = (trip, cls, act, label) => legLink(trip, cls + ' block', act, label, t.leg);
   const line = n => `<p class="hint lead">${n.stop ? 'Další zastávka' : t.ret ? 'Teď už jen domů' : 'Teď už jen do cíle'}: <b>${esc(n.name)}</b>${n.at > Date.now() ? ` · podle plánu ${hm(n.at)}` : ''}</p>`;
   if (arrived) { // GPS saw us at the stop and the leg has already moved on
     const ps = t.stops[t.leg - 1], prev = M(ps.id).name;
@@ -1040,7 +1063,7 @@ function openNextStop(id, arrived) {
       ${!t.ret && t.here?.id === ps.id ? `<p class="hint ok">📣 ${esc(prev)} dostal(a) zprávu, že jsi na místě.</p>` : ''}
       ${line(legTarget(t, t.leg))}
       <div class="next-acts">
-        ${nav(t, 'primary', 'next-go', `▶ Navigovat dál · ${app}`)}
+        ${nav(t, 'primary', 'next-go', noNav ? '👍 Jedu dál' : `▶ Navigovat dál${app}`)}
         <button class="link-btn center muted" data-act="leg-undo" data-id="${t.id}" type="button">Ještě ne – vrátit zpět</button>
       </div>`, 'next');
     return;
@@ -1049,9 +1072,9 @@ function openNextStop(id, arrived) {
   openSheetShell(`${sheetHead(t.ret ? `Je ${cur} doma?` : `Je ${cur} v autě?`)}
     ${line(legTarget(t, t.leg + 1))}
     <div class="next-acts">
-      ${nav({ ...t, leg: t.leg + 1 }, 'primary', 'trip-next', `✓ Ano – navigovat dál · ${app}`)}
+      ${nav({ ...t, leg: t.leg + 1 }, 'primary', 'trip-next', noNav ? '✓ Ano – jedu dál' : `✓ Ano – navigovat dál${app}`)}
       ${!t.ret && t.here?.id !== cs.id ? `<button class="btn outline block" data-act="here" data-id="${t.id}" data-stop="${cs.id}" type="button">📣 Ještě ne – dát vědět, že jsem tu</button>` : ''}
-      ${nav(t, 'outline', 'next-go', 'Ještě ne – zpátky do navigace')}
+      ${nav(t, 'outline', 'next-go', noNav ? 'Ještě ne' : 'Ještě ne – zpátky do navigace')}
     </div>`, 'next');
 }
 
@@ -1278,7 +1301,9 @@ document.addEventListener('error', e => {
   if (e.target?.classList?.contains('loc-map')) e.target.closest('.loc-mapbox')?.classList.add('noimg');
 }, true);
 
-const goodTrip = t => t.legs && t.stops.length
+const goodTrip = t => t.nav === 'none'
+  ? `🚗 Šťastnou cestu! ${t.stops.length ? `U každého klepni ✓, až ${t.ret ? 'vystoupí' : 'nastoupí'} – časy ostatním se posunou samy.` : 'V cíli klepni na „Dojeli jsme“.'}`
+  : t.legs && t.stops.length
   ? '🚗 Šťastnou cestu! Po každé zastávce se přepni do WhoDrives – další spustíš jedním klepnutím.'
   : '🚗 Šťastnou cestu! V cíli otevři appku a jízda se zapíše sama.';
 
@@ -1465,18 +1490,6 @@ const mapActions = {
     toast('📍 Polohu už partě neukazuješ.');
   },
   'loc-on': () => { setLocPref(true); render(); toast('📍 Parta teď vidí, kde jsi. Nech WhoDrives otevřené.'); },
-  // start without opening a navigation app: WhoDrives stays on screen, so the others see the position live
-  'start-here': () => {
-    if (!tp?.res) return;
-    const id = tp.id, trip2 = buildTrip2(), trip = buildTrip();
-    put('t:' + id, trip);
-    if (trip2) put('t:' + rid(), trip2);
-    notifyTrip(trip, false); if (trip2) notifyTrip(trip2, true);
-    if (tp.dir === 'back') try { localStorage.removeItem(RET_KEY); } catch (e) {}
-    rememberTrip(id, true);
-    closeSheet(); tab = 'home'; render();
-    toast('🚗 Šťastnou cestu! Nech WhoDrives otevřené – parta uvidí, kde jsi.');
-  },
   'trip-cancel': t => {
     const id = t.dataset.id, doc = grp().docs['t:' + id]?.d;
     if (!doc || !confirm('Zrušit probíhající jízdu? Do bilance se nic nezapíše.')) return;
